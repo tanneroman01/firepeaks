@@ -19,6 +19,7 @@ C, F, FL = cfg["peaks"], cfg["fires"], cfg["filters"]
 
 
 fires = pd.read_parquet(P["s01"] / "fires.parquet")
+# fires.searched is already limited to ready pairs (flow cached and usable) by the study_set input step
 sites = pd.read_parquet(P["s01"] / "sites.parquet")
 area = sites.set_index("gage_id").area_km2
 
@@ -31,12 +32,12 @@ now = pd.Timestamp.now(tz = "UTC") # for run logs
 pair_rows, peak_rows = [], []
 
 for g, gf, in fires[fires.searched].groupby("gage_id"): 
-    q = flow.load_iv(g, P["iv_cache"], C["record_start"], min(gf.search_end.max(), now), fetch = C["fetch_iv"]) 
+    q = flow.load_iv(g, P["iv_cache"], C["record_start"], min(gf.search_end.max(), now)) 
     if q.dropna().empty: 
         print(f"{g}: no IV discharge on disk, skipped", flush= True)
         continue
     qh_all = post.hourly_max(q)
-    ann_all = flow.annual_peaks(g, P["peak_cache"], fetch= C["fetch_iv"])
+    ann_all = flow.annual_peaks(g, P["peak_cache"], fetch= False)
     s_pct = float(snow.get(g, np.nan))
     if not np.isfinite(s_pct): 
         print(f"{g}: now snow %, snowmelt filter not applied", flush= True)

@@ -1,16 +1,14 @@
 """Pull all gages with IV records in western US, get all fires in Western US (using NIFC where
-mtbs is not up to date, and find all gages where fires have burned their catchement), then keep the
-GAGES-II reference basins
+mtbs is not up to date), and find all gages where fires have burned their catchement. The GAGES-II
+reference filter (old `ref` step) is replaced by the disturbance screen in unaltered.py.
 
-steps:
+steps (inputs.candidates.steps, run in this order; each skips if its outputs exist unless overwrite):
     sites   NWIS sites with IV discharge in the 11 western states    -> nwis_sites.csv
     basins  NLDI basin for each site, one cached geojson per site      -> {site}.geojson, nldi_status.csv
     merge   merge the cached basins                                    -> nldi_basins_merged.gpkg
     fires   NIFC WFIGS perimeters discovered since SINCE (MTBS is local) -> nifc_perims.gpkg
-    pairs   each fire on its own vs each basin, keep wildfires burning >= MIN_PCT of the basin
+    pairs   each fire on its own vs each basin, keep wildfires burning >= min_pct of the basin
                                         -> fire_basin_pairs_5pct.csv, basins_5pct.gpkg, wildfires_5pct.gpkg
-    ref     keep GAGES-II reference (CLASS == Ref) basins, then those < MAX_KM2
-                                        -> ref_*_5pct.csv/.gpkg, ref_*_5pct_lt1000km2.csv/.gpkg
 
 """
 
@@ -189,7 +187,7 @@ def step_pairs(out: Path, mtbs_file: Path, min_pct: float, wildfire_types: list[
     pairs["pct_burned"] = 100 * pairs["burned_sqkm"] / pairs["area_sqkm"]
 
     # keep pairs where this single fire burned at least MIN_PCT of this basin
-    pairs = (pairs[pairs["pct_burned"] >= MIN_PCT]
+    pairs = (pairs[pairs["pct_burned"] >= min_pct]
              .sort_values(["site_no", "fire_date"], kind="stable").reset_index(drop=True))
     pairs.to_csv(out / "fire_basin_pairs_5pct.csv", index=False)
 
@@ -219,6 +217,10 @@ def run(cfg: dict, P: dict) -> None:
         "merge": lambda: step_merge(out, ow),
         "fires": lambda: step_fires(out, date.fromisoformat(str(c["nifc_since"])), ow),
         "pairs": lambda: step_pairs(out, P["mtbs"], c["min_pct"], c["wildfire_types"], ow),
-
-    for s in c["steps"]: 
-        print()
+    }
+    bad = [s for s in c["steps"] if s not in steps]
+    if bad:
+        raise ValueError(f"unknown candidates step(s) {bad}; choose from {list(steps)}")
+    for s in c["steps"]:
+        print(f"   -- candidates.{s}", flush=True)
+        steps[s]()

@@ -38,14 +38,15 @@ def hourly_max(q15: pd.Series) -> pd.Series:
 
 
 
-def find_events(q15: pd.Series, threshold: float, start, end, min_sep_h: float = MIN_SEP_H): 
+def find_events(q15: pd.Series, threshold: float, start, end, min_sep_h: float = MIN_SEP_H,
+                trough_ratio: float = TROUGH_RATIO):
     """Independent 15 min peaks above 'threshold' within [start, end]"""
     q = q15.loc[start:end].dropna()
     if len(q) < 3 or not np.isfinite(threshold):
         return pd.DataFrame({"peak_time": pd.DatetimeIndex([], tz = "UTC"), "peak_cfs": pd.Series(dtype = float)})
-        pk = independent_peaks(q, pd.Timedelta(hours = min_sep_h), trough_ratio).sort_index()
-        pk = pk[pk > threshold]
-        return pd.DataFrame({"peak_time": pk.index, "peak_cfs": pk.values})
+    pk = independent_peaks(q, pd.Timedelta(hours = min_sep_h), trough_ratio).sort_index()
+    pk = pk[pk > threshold]
+    return pd.DataFrame({"peak_time": pk.index, "peak_cfs": pk.values})
 
 
 #--------------event filters run after find_events-----------------
@@ -107,20 +108,21 @@ class EventFilter:
 
 
 def detect(q15: pd.Series, threshold: float, start, end, ef: EventFilter | None = None, 
-           qh: pd.Series | None = None, min_sep_h = MIN_SEP_H, trough_ration: float = TROUGH_RATIO) -> pd.DataFrame: 
+           qh: pd.Series | None = None, min_sep_h = MIN_SEP_H, trough_ratio: float = TROUGH_RATIO) -> pd.DataFrame:
     """find events with the filters, every peak above threshold with 'excluded' = "" (counted), "snowmelt" or "minor_crest" Excluded peaks 
     are kept in the table not deletedm qh is the hourly max of same record, pass it in when calling repeatedly on one gage else None """
-    ev = find_events(q15, threshold, start, end, min_sep_h)
-    if ef is None or ev.empty: 
+    ev = find_events(q15, threshold, start, end, min_sep_h, trough_ratio)
+    if ef is None or ev.empty:
         return ev.assign(excluded = "")
     qh = hourly_max(q15) if qh is None else qh
-    return ev.assign(excluded = [ef.reason(qh, t, v) for t, c in zip(ev.peak_time, ev.peak_cfs)])
+    return ev.assign(excluded = [ef.reason(qh, t, v) for t, v in zip(ev.peak_time, ev.peak_cfs)])
 
 
 #---------------------------- When is the rise start?-------------------------------------------
 
- def last_trough(qh: pd.Series, peak_time, max_lookback: int = MAX_LOOKBACK_H, order_h = TROUGH_ORDER_H): 
+def last_trough(qh: pd.Series, peak_time, max_lookback: int = MAX_LOOKBACK_H, order_h = TROUGH_ORDER_H):
     """lower bound for the rise search, the last local min before the peak"""
+    raise NotImplementedError("last_trough: rise-start search not written yet")
 
 
 # sparse table for the search? 

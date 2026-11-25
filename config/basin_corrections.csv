@@ -1,0 +1,7 @@
+site_no,action,reason,source
+07103960,drop,basin too developed in satellite imagery,user review 2026-11-23
+11042900,polygon_gagesii,NLDI polygon 69 km2 vs NWIS 234 km2; GAGES-II polygon 227 km2,NWIS drain_area_va; GIS_geometries/Basins/gagesii_basins.gpkg
+11070465,polygon_gagesii,GAGES-II model gage; NLDI polygon has no >=5% fire (published burn 12.7%) - recheck on the GAGES-II polygon,Full_Attribute_Tabel_992026.csv
+11065000,polygon_gagesii,no NLDI basin (NLDI 404); GAGES-II model gage,nldi_basins_merged.gpkg
+14372500,polygon_gagesii,no NLDI basin (NLDI 404); GAGES-II model gage,nldi_basins_merged.gpkg
+11059300,polygon_gagesii,NLDI polygon 1042 km2 is over max_km2; GAGES-II polygon 946 km2 (NWIS 1401 km2 includes noncontributing area),gagesii_basins.gpkg

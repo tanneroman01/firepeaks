@@ -1,45 +1,105 @@
 paths:
-  sites: firepeaks/inputs/sites.csv
-  basins: firepeaks/inputs/gagesii_basins.gpkg
-  mtbs: firepeaks/inputs/mtbs_perims_DD.shp
-  event_table: firepeaks/inputs/Full_Attribute_Tabel_992026.csv
+  # inputs
+  sites: cache/sites.csv                                   # the original 162 GAGES-II sites (000_sites.py only)
+  basins: ../GIS_geometries/Basins/gagesii_basins.gpkg     # GAGES-II polygons (000_sites.py only)
+  mtbs: cache/mtbs_perims/mtbs_perims_DD.shp
+  event_table: cache/Full_Attribute_Tabel_992026.csv
+  states: cache/usa_states/geoBoundaries-USA-ADM1_simplified.geojson
   nldi_out: cache/nldi_basins            # copy of Downloads/nldi_basins (2026-11-20, checksums identical; original kept)
-  gagesii_dir: cache/gagesii_sept2011    # GAGES-II conterm_basinid + conterm_bas_classif; re-downloaded if missing
-  states: ../release/Release_repo_in_progress/data/geoBoundaries-USA-ADM1_simplified.geojson
+  gagesii_dir: cache/gagesii_sept2011    # GAGES-II conterm_basinid + conterm_bas_classif
+  # input-step caches
+  flow_screen: cache/flow_screen         # iv_catalog.csv, pairs_flow_catalog.csv, pairs_unaltered.csv, pairs_ready.csv, sites_ready.csv
+  disturbance: cache/disturbance         # nid.csv, nlcd_<year>.csv, canals/<geom_hash>.json
+  iv_cache: cache/nwis_iv                # <gage>/<year>.parquet
+  peak_cache: cache/nwis_peaks           # <gage>.rdb
   aorc_cells: cache/aorc_cells
   snow_cache: cache/snow
-  s01: outputs/01_sites
+  precip_cache: cache/aorc
+  snow_table: inputs/snow_pct.csv        # does not exist yet (02_peaks needs it)
+  # pipeline outputs
+  s01: outputs/01_sites                  # written by the study_set input step (NLDI polygons, screened pool)
   s02: outputs/02_peaks
-  s03: outputs/03_precip 
+  s03: outputs/03_precip
   s04: outputs/04_windows
   s05: outputs/05_metrics
   s06: outputs/final_event_table
-  iv_cache: cache/nwis_iv
-  peak_cache: cache/nwis_peaks
-  snow_table: inputs/snow_pct.csv
-  precip_cache: cache/aorc 
 
-peaks: 
-  pot_rate: 5           #threshold = flow independent peaks exceed 5x/yr
+peaks:
+  pot_rate: 5            # threshold = flow independent peaks exceed 5x/yr
   min_sep_h: 12
   trough_ratio: 0.75
-  min_years: 5           #shorter pre-fire records get no threshold
+  min_years: 5           # DECIDE: pre-fire IV years needed (flow screens AND 02_peaks; shorter = no threshold)
   recovery_years: 3      # masked from pre-fire record
   record_start: "1980-01-01"
-  nwis_match_days: 1 
-  fetch_iv: false        # true pulls NWIS IV, slow only change if needed 
+  nwis_match_days: 1
 
-filters: 
+filters:
   snow_pct_min: 15.0
   ac24_min: 0.3
   prom_min: 0.5
 
-sites: 
+snow:                    # firepeaks/snow_cover.py: daily basin snow cover from {snow_cache} (input step `snow`)
+  frac_min: 0.10         # a peak is snowmelt if >= this share of the basin had snow in the lag_d days before it;
+                         #   also the per-year "has a melt season" cut (Canham et al. 2025, 10 % rule)
+  lag_d: 7               # look-back from the peak's day (melt water still draining after the snow is gone)
+  modis_band: n_snow     # n_snow = NDSI >= 0.10 (C6 default), n_snow40 = NDSI >= 0.40 (the C5 binary rule)
+  daymet_band: n_snow    # n_snow = SWE >= 1 mm, n_snow10 = SWE >= 10 mm
+  clear_min: 0.6         # a MODIS day is usable when >= this share of the basin's pixels are clear (not cloud/night)
+  max_fill_d: 8          # carry the last usable MODIS value across cloudy days this long, then use Daymet
+
+sites:
   area_tolerance: 0.10
 
-fires: 
-  min_burned_pct: 5.0          # fires that get a post-fire search 
-  mask_min_percent: 5.0             # could potentially change what earlier fires are masked from the pre-burned record? 
-  post_fire_yrs: 3               
-  wildfire_only: true               # MTBS records Incid_Type, ensure these are only wildfires
+fires:
+  min_burned_pct: 5.0          # DECIDE: fires that get a post-fire search (the candidate pool is already >= 5%)
+  mask_min_percent: 5.0        # earlier fires at least this % of the basin are masked from the pre-fire record
+  post_fire_yrs: 3
+  wildfire_only: true          # MTBS records Incid_Type, ensure these are only wildfires
 
+inputs:
+  run:                         # scripts/001_build_inputs.py with no arguments runs the switched-on steps in this order
+    candidates: false          # outputs exist in cache/nldi_basins; the `basins` sub-step takes hours (NLDI)
+    geometry: true             # local + ~10 NWIS site-service requests (cached); corrections in config/basin_corrections.csv
+    flow_catalog: true        # ~10 NWIS site-service requests
+    unaltered: true            # 1 NID download + Earth Engine (NLCD) + ~2 NHDPlus WFS requests per basin
+    flow_pull: true            # Water Data API (key USGS_API in .env), ~3.5 s per gage-year; resumes where it stopped
+    study_set: true            # local; writes {s01}
+    aorc: false
+    snow: false                # Earth Engine, MODIS + Daymet daily snow counts per basin-year: ~950 calls, ~2 h; resumes
+
+  candidates:                  # values of the 2026-10-30 build (recovered from git history)
+    steps: [sites, basins, merge, fires, pairs]
+    overwrite: false
+    states: [Washington, Montana, Wyoming, Utah, Oregon, Idaho, Colorado, Arizona, New Mexico, California, Nevada]
+    nldi_pause_s: 4.6
+    nifc_since: 2024-12-01     # NIFC perimeters from here on, MTBS before (see slated task 2: 2024 gap)
+    min_pct: 5.0               # one fire must burn at least this % of the basin
+    wildfire_types: [Wildfire, WF]   # MTBS Incid_Type, NIFC attr_IncidentTypeCategory
+
+  geometry:
+    corrections: config/basin_corrections.csv   # site_no, action (drop | polygon_gagesii), reason, source
+    fill_holes: true           # fill interior rings of the polygons (NLDI merge gaps)
+    area_max_err_pct: 25       # NLDI polygon area vs NWIS drain_area_va; worse fails (GAGES-II polygons exempt)
+
+  flow:
+    min_km2: 0                # 0 keeps all 989 basins <= 1000 km2; 50 = model domain (780)
+    max_km2: 1000
+    catalog_batch: 100         # sites per site-service request
+    post_min_years: 1.0        # catalog screen, IV must span >= this much of the post-fire window
+    post_min_frac: 0.5         # data screen, share of post-fire-window days (to today) with data
+    pre_years_max: 20          # cap the pre-fire download at this many years before ignition; null = from record_start
+    pull_from: pairs_unaltered.csv
+    pull_flag: unaltered
+    pause_s: 0.5               # between catalog requests (the 15-min pull is paced to the API key's limit)
+
+  unaltered:                   # a pair must pass all four; checked 2026-11-24 against GAGES-II on the 423 catalog basins
+    dam_max_stor_mm: 21.2      # total NID max storage, dams completed by the end of the post-fire window, as a depth over
+                               #   the basin (mm = ML/km2). 21.2 = top of GAGES-II STOR score 3 (a septile of nonzero
+                               #   post-1950 storage, not a physical limit). Alone keeps 128/129 Ref. Rules not used: any
+                               #   dam = 0 (104/129 Ref), no NID major dam (120/129; fails Ref on tall tiny dams)
+    imperv_max_pct: 5.0        # Annual NLCD mean fractional impervious cover, fire year; Ref max 1.2
+    dev_max_pct: 10.0          # Annual NLCD developed (classes 22-24) share, fire year; Ref max 2.5
+    canal_max_pct: 2.0         # NHDPlus V2 canal/ditch + pipeline share of flowline length; 125/129 Ref pass
+    nlcd_batch: 20             # basins per Earth Engine reduceRegions request
+    nest_min_frac: 0.9         # nested basins are kept; `contains` records a passing basin holding >= this share of
+                               #   another (same fires, so fire-cluster splits group them)

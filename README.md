@@ -39,13 +39,15 @@ flowchart TD
         NHD[("NHDPlus V2<br/>flowlines + attributes")]
     end
 
-    subgraph INP["inputs/ — run once"]
-        I000["000_sites.py<br/>western US candidate gages"]
-        I001["001_unaltered_sites.py<br/>disturbance filter"]
-        I002["002_pull_AORC.py<br/>per-cell AORC to parquet"]
+    subgraph INP["scripts/001_build_inputs.py — run once (firepeaks/inputs/)"]
+        I000["candidates<br/>western gages, NLDI basins,<br/>wildfires burning >= 5%"]
+        IGEO["geometry<br/>holes, area vs NWIS, corrections"]
+        I001["flow_catalog + unaltered<br/>15-min record, disturbance screen"]
+        IPULL["flow_pull<br/>15-min flow + annual peaks"]
+        I002["aorc<br/>per-cell AORC to parquet"]
     end
 
-    SITES[/"inputs/sites.csv<br/>+ basins gpkg + fires shp"/]
+    SITES[/"outputs/01_sites<br/>(study_set step)"/]
 
     subgraph PIPE["scripts/ "]
         S01["01_sites.py<br/>basins, gage-fire pairs,<br/>post-fire search periods"]
@@ -58,11 +60,10 @@ flowchart TD
 
     TABLE[/"final event table<br/>to modelling"/]
 
-    BAS --> I001 & I000
-    FIRE --> I000
+    BAS & FIRE --> I000
     NWIS --> I000
-    I00 --> SITES
-    I000 --> I001 --> SITES
+    I000 --> IGEO --> I001 --> IPULL --> SITES
+    NWIS --> IPULL
     AORC --> I002
 
     SITES --> S01 --> S02 --> S04
@@ -77,10 +78,36 @@ flowchart TD
     classDef inputs fill:#d8f0d8,stroke:#3a7d3a,color:#000
     classDef draft fill:#fff2cc,stroke:#b8860b,color:#000
     classDef stub fill:#f8d7da,stroke:#a33,color:#000
-    class I00,I000,S01 inputs
+    class I000,IGEO,I001,IPULL,S01 inputs
     class I002,S02,S06 draft
-    class I001,S03,S04,S05 stub
+    class S03,S04,S05 stub
 ```
+## Study basins (input steps)
+
+`python scripts/001_build_inputs.py [steps]` runs the switched-on steps in `config/default.yaml` (`inputs.run`), in
+the order candidates -> geometry -> flow_catalog -> unaltered -> flow_pull -> study_set. A basin-fire pair must pass
+every screen; thresholds live in `config/default.yaml`.
+
+| Step | Screen | Threshold |
+|---|---|---|
+| candidates | NWIS gages with 15-min (IV) discharge, 11 western states, NLDI basin | - |
+| | a wildfire (MTBS `Wildfire`; NIFC `WF` from 2024-12-01) burns the basin | >= 5% |
+| geometry | interior holes in the polygon | filled |
+| | NLDI polygon area vs NWIS drainage area (GAGES-II polygons exempt) | within 25% |
+| | manual fixes, one row each with a reason: `config/basin_corrections.csv` | drop / use GAGES-II polygon |
+| flow_catalog | basin area | <= 1,000 km2 |
+| | 15-min record before ignition (from 1980, at most 20 years back) | >= 5 years |
+| | 15-min record within the 3-year post-fire window | >= 1 year |
+| unaltered | total NID max storage, dams completed by the end of the post-fire window, as depth over the basin | <= 21.2 mm |
+| | Annual NLCD mean impervious cover, fire year | < 5% |
+| | Annual NLCD developed (classes 22-24), fire year | < 10% |
+| | NHDPlus V2 canal/ditch + pipeline share of flowline length | < 2% |
+| flow_pull | days with 15-min data before ignition / share of post-fire days with data | >= 5 years / >= 50% |
+
+Nested basins are kept (`contains` in `pairs_unaltered.csv` lists them; they share fires, so fire-cluster splits
+group them). `python scripts/001_maps.py` writes the basin shapefiles, physiography, the trace of the 162 GAGES-II
+model gages and the figures to `outputs/maps/`.
+
 ## Layout 
 
 The core modules live in firepeaks/, these modules are importable and used extensively in the scripts/, which is the actual pipeline that can be run-end to end. 

@@ -28,9 +28,11 @@ def main(argv = None) -> None:
     if a.list: 
         return
     t_all = time.time()
-    for s in plan: 
+    for s in plan:
         t = time.time()
-        print(f"== {s} done ({time.time() - t:.0f}s)", flush = True)
+        print(f"\n== {s}", flush=True)
+        step(s)(cfg, P)
+        print(f"== {s} done ({time.time() - t:.0f}s)", flush=True)
     print(f"all finished ({time.time() - t_all:.0f}s)")
 
 if __name__ == "__main__": 
