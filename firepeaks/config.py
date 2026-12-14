@@ -33,7 +33,6 @@ def load_env(path: str | Path | None = None) -> None:
         k, v = line.split("=", 1)
         os.environ.setdefault(k.strip(), v.strip().strip("'\""))
 
-
 def env(key: str) -> str:
     load_env()
     v = os.environ.get(key)
@@ -46,3 +45,14 @@ def ee_init(project: str | None = None) -> None:
     """ee.Initialize with the given project, else EE_PROJECT from .env"""
     import ee
     ee.Initialize(project=project or env("EE_PROJECT"))
+
+def get(obj, tries=6):
+    """getInfo with backoff for GEE"""
+    for k in range(tries):
+        try:
+            return obj.getInfo()
+        except ee.EEException as e:
+            if k == tries - 1 or not any(t in str(e) for t in ("concurrent", "Too many", "rate", "timed out")):
+                raise
+            time.sleep(5 * 2 ** k)
+

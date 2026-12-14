@@ -26,7 +26,7 @@ def utc(t) -> pd.Timestamp:
 def pre_fire_record(q: pd.Series, ig_date, prior_fires = (), recovery_years: int = 3) -> pd.Series: 
     """Flow before 'Ig_date' with the post-fire period from previous fires in the same watershed masked out, such that 
     previous fire's flood do not inflate the threshold"""
-    q = q.loc[:pd.Timestamp(ig_date, tz="UTC")].copy() # index to everything up to ig date
+    q = q.loc[:utc(ig_date)].copy() # index to everything up to ig date
     for f in prior_fires: 
         t0 = utc(f)
         q.loc[t0:t0 + pd.DateOffset(years = recovery_years)] = np.nan # all flows 3 yrs after a previous fire are rewritten to nan
@@ -91,7 +91,7 @@ def pot_threshold(qpre: pd.Series, rate: float = POT_RATE, min_sep_h = MIN_SEP_H
         lo = max(int(np.floor(m)), 1)
         hi = min(lo + 1, len(x))
         val = float(np.interp(m, [lo, hi], [x[lo-1], x[hi -1]]))
-    return dict(qthr = val, rate = rate, record_years = y, short_record = y < min_years) # populates short record boolean if short
+    return dict(q_thr = val, rate = rate, record_years = y, short_record = y < min_years) # populates short record boolean if short
 
 
 

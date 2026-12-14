@@ -1,6 +1,7 @@
 """geometry check: one vetted polygon per candidate gage, and the fire pairs recomputed on it.
 
-Runs after `candidates`, before `flow_catalog`. Reads the NLDI candidates (nldi_out) and config/basin_corrections.csv.
+Runs after `candidates`, before `flow_catalog`. Reads the candidate pairs ({candidates}; the pre-2024-fix files in
+{nldi_out} until the fires + pairs steps are rerun) and config/basin_corrections.csv.
 
     polygon     NLDI basin, or the GAGES-II polygon (paths.basins) where corrections say polygon_gagesii
     holes       interior rings are filled (an NLDI hole is a catchment missing from the merge, e.g. 4.4 km2 in
@@ -58,11 +59,17 @@ def _holes_km2(g) -> float:
     return sum(shapely.Polygon(r).area for p in ps if p.geom_type == "Polygon" for r in p.interiors) / 1e6
 
 
+def pairs_dir(P: dict) -> Path:
+    """the candidates fires/pairs outputs: {candidates} once rerun with the 2024-gap fix, else the pre-fix {nldi_out}"""
+    c = P.get("candidates")
+    return c if c is not None and (c / "fire_basin_pairs_5pct.csv").exists() else P["nldi_out"]
+
+
 def fires(P: dict, types: list[str], near) -> gpd.GeoDataFrame:
     """wildfire perimeters (EPSG 5070) that can touch `near`: every >= min_pct candidate fire (MTBS + NIFC) plus the
     full MTBS file, so a swapped polygon can pick up a fire no NLDI basin had"""
     cols = ["source", "fire_id", "fire_name", "fire_date", "fire_type", "geometry"]
-    w = gpd.read_file(P["nldi_out"] / "wildfires_5pct.gpkg")[cols]
+    w = gpd.read_file(pairs_dir(P) / "wildfires_5pct.gpkg")[cols]
     mask = gpd.GeoSeries([near], crs=EQUAL_AREA).to_crs(4269).iloc[0]
     m = gpd.read_file(P["mtbs"], mask=mask)
     m = gpd.GeoDataFrame({"source": "MTBS", "fire_id": m.Event_ID, "fire_name": m.Incid_Name,
@@ -93,8 +100,10 @@ def run(cfg: dict, P: dict) -> tuple[gpd.GeoDataFrame, pd.DataFrame]:
     act = corr.groupby("site_no").action.agg(set)
     why = corr.set_index(["site_no", "action"]).reason
 
-    p0 = pd.read_csv(P["nldi_out"] / "fire_basin_pairs_5pct.csv", dtype={"site_no": str, "fire_id": str})
-    nl = gpd.read_file(P["nldi_out"] / "basins_5pct.gpkg")[["site_no", "geometry"]]
+    src = pairs_dir(P)
+    print(f"   candidate pairs from {src}")
+    p0 = pd.read_csv(src / "fire_basin_pairs_5pct.csv", dtype={"site_no": str, "fire_id": str})
+    nl = gpd.read_file(src / "basins_5pct.gpkg")[["site_no", "geometry"]]
     swap = sorted(s for s, a in act.items() if "polygon_gagesii" in a)
     gi = gpd.read_file(P["basins"])
     gi["site_no"] = gi.GAGE_ID.map(normalize_gage_id)

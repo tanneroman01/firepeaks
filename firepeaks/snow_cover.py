@@ -17,6 +17,7 @@ SnowCover(cfg, P)
                       (max frac over the lag_d days up to and including the peak's day, source on the peak's day).
                       The lag allows for melt water still draining after the snow is gone.
   .snowmelt(gage, t)  True if snow_before >= frac_min; None if there is no snow data for the window.
+  .swe(gage)          daily basin-mean SWE (mm), Daymet only (swe_sum / n_px).
 """
 from __future__ import annotations
 from functools import lru_cache
@@ -83,6 +84,18 @@ class SnowCover:
             use = fill.notna()
             frac[use], src[use], age[use] = fill[use], "modis", a[use]
         return pd.DataFrame({"frac": frac.clip(0, 1), "source": src, "age_d": age})
+
+    def swe(self, gage: str) -> pd.Series:
+        """daily basin-mean SWE (mm) from Daymet: swe_sum / n_px. Model, not observation; 1980 -> last Daymet year"""
+        if not hasattr(self, "_swe"):
+            self._swe = lru_cache(maxsize=64)(self._swe_daily)
+        return self._swe(gage)
+
+    def _swe_daily(self, gage: str) -> pd.Series:
+        dm = self._read("daymet", self.geom_hash(gage))
+        if dm.empty or "swe_sum" not in dm:
+            return pd.Series(dtype=float, name="swe_mm")
+        return (dm.swe_sum / dm.n_px.where(dm.n_px > 0)).rename("swe_mm")
 
     # per water year -----------------------------------------------------------------------------------------------
     def snow_years(self, gage: str) -> pd.DataFrame:

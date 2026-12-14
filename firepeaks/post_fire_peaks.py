@@ -2,7 +2,8 @@ import warnings
 import numpy as np 
 import pandas as pd 
 from scipy.signal import find_peaks, argrelextrema, peak_prominences
-from firepeaks.pre_fire_peaks import (MIN_SEP_H, TROUGH_RATIO, independent_peaks, melt_season, utc) 
+from firepeaks.pre_fire_peaks import (MIN_SEP_H, TROUGH_RATIO, independent_peaks, utc) 
+from firepeaks.snow_cover import SnowCover
 
 
 # some config parameters (tunable)
@@ -13,7 +14,6 @@ TROUGH_ORDER_H = 6      # a trough must be the minimum within +/- this many hrs
 MAX_LOOKBACK_H = 120
 
 # event filters 
-SNOW_PCT_MIN = 15.0 
 AC24_MIN = 0.3 
 DIURNAL_DAYS = 5
 CREST_WIN_H = 48 
@@ -22,7 +22,7 @@ PROM_WIN_H = 72 # window for the prominence calc
 
 # define the post fire period over which we search the hydrograph 
 def post_fire_period(ig_date, years: float = 3.0): 
-    t0 = pd.Timestamp(ig_date, tz="UTC") 
+    t0 = utc(ig_date) 
     return t0, t0 + pd.DateOffset(years=years)
 
 
@@ -84,23 +84,50 @@ def crest(qh: pd.Series, pk, qpk: float, win_h: float = CREST_WIN_H, prom_win_h:
 
 
 class EventFilter: 
-    """per - gage-fire filter, built once from pre-fire record, gives melt season, basins snow share, and reason: 
-    keep, snowmelt, or minor crest"""
-    def __init__(self, qpre: pd.Series, snow_pct: float, snow_pct_min: float = SNOW_PCT_MIN, ac24min: float = AC24_MIN, 
-                 prom_min: float = PROM_MIN): 
-        self.snow_pct, self.ac24_min, self.prom_min = snow_pct, ac24_min, prom_min
-        self.snowy = bool(np.isfinite(snow_pct) and snow_pct >= snow_pct_min)
-        self.season = melt_season(qpre) if self.snowy else None 
+    """per-gage filter: each peak is "" (kept), "snowmelt" or "minor_crest".
+
+    snowmelt     >= snow.frac_min of the basin was snow-covered on some day in the snow.lag_d days up to the peak
+                 (daily MODIS / Daymet basin snow cover, firepeaks/snow_cover.py; per peak, per year, no melt season),
+                 and, if require_ac24, the hourly flow also shows a daily melt cycle (ac24 >= ac24_min).
+                 A peak with no snow data in its window is not excluded (snow_frac NaN).
+    minor_crest  a larger hourly crest within +-48 h (dom48 > 1) and the peak barely stands out (prom_ratio < prom_min)
+
+    snow_class (every peak, independent of `excluded`), so snow-present events can be dropped or kept downstream:
+      ""              no snow before the peak (or no snow data: snow_frac NaN)
+      "snowmelt"      snow and a daily melt cycle (with require_ac24; without it, every snow-present peak)
+      "rain_on_snow"  snow but no melt cycle (ac24 < ac24_min): a storm peak with snow in the basin
+      "snow_no_ac24"  snow, ac24 not computable (gaps in the hourly record); not excluded
+    ros_suspect = snow_class in (rain_on_snow, snow_no_ac24): kept peaks that had snow on the ground. "Suspect" because
+    snow cover alone cannot tell rain on snow from a storm that snowed on the upper basin; that needs the storm's
+    rain/snow split (AORC temperature) at the event step.
+    """
+    def __init__(self, gage: str, snow: SnowCover | None, ac24_min: float = AC24_MIN, prom_min: float = PROM_MIN,
+                 require_ac24: bool = False): 
+        self.gage, self.ac24_min, self.prom_min, self.require_ac24 = gage, ac24_min, prom_min, require_ac24
+        self.snow = snow
+        if snow is not None:
+            try:
+                snow.daily(gage)
+            except (KeyError, FileNotFoundError):
+                self.snow = None                    # no snow cache for this basin: snowmelt test not applied
+        self.has_snow = self.snow is not None
 
     def features(self, qh: pd.Series, pk, qpk: float) -> dict: 
-        in_melt = bool(self.snowy and pk.dayofyear in self.season["melt_doys"])
-        a = ac24(qh, pk) if in_melt else np.nan 
+        frac, src = self.snow.snow_before(self.gage, pk) if self.has_snow else (np.nan, "")
+        snowy = bool(np.isfinite(frac) and frac >= self.snow.frac_min)
+        a = ac24(qh, pk) if snowy else np.nan       # only needed when there was snow
         dom, prom = crest(qh, pk, qpk)
-        return dict(in_melt = in_melt, ac24 = a, dom48 = dom, prom_ratio = prom)
+        return dict(snow_frac=frac, snow_src=src, snow_before=snowy, ac24=a, dom48=dom, prom_ratio=prom)
 
-    def reason(self, qh: pd.Series, pk, qpk: float) -> str: 
-        f = self.features(qh, pk, qpk)
-        if f["in_melt"]  and f["ac24"] >= self.ac24_min: 
+    def snow_class(self, f: dict) -> str:
+        if not f["snow_before"]:
+            return ""
+        if not self.require_ac24 or f["ac24"] >= self.ac24_min:
+            return "snowmelt"
+        return "snow_no_ac24" if np.isnan(f["ac24"]) else "rain_on_snow"
+
+    def reason(self, f: dict) -> str:
+        if self.snow_class(f) == "snowmelt":
             return "snowmelt"
         if f["dom48"] > 1.0 and f["prom_ratio"] < self.prom_min: 
             return "minor_crest"
@@ -109,20 +136,99 @@ class EventFilter:
 
 def detect(q15: pd.Series, threshold: float, start, end, ef: EventFilter | None = None, 
            qh: pd.Series | None = None, min_sep_h = MIN_SEP_H, trough_ratio: float = TROUGH_RATIO) -> pd.DataFrame:
-    """find events with the filters, every peak above threshold with 'excluded' = "" (counted), "snowmelt" or "minor_crest" Excluded peaks 
-    are kept in the table not deletedm qh is the hourly max of same record, pass it in when calling repeatedly on one gage else None """
+    """find events with the filters, every peak above threshold with 'excluded' = "" (counted), "snowmelt" or "minor_crest",
+    snow_class and ros_suspect (EventFilter), plus the filter features (snow_frac, snow_src, snow_before, ac24, dom48,
+    prom_ratio) so rules can be re-scored offline.
+    Excluded peaks are kept in the table, not deleted. qh is the hourly max of the same record; pass it in when calling
+    repeatedly on one gage, else None"""
     ev = find_events(q15, threshold, start, end, min_sep_h, trough_ratio)
     if ef is None or ev.empty:
-        return ev.assign(excluded = "")
+        return ev.assign(excluded="", snow_class="", ros_suspect=False)
     qh = hourly_max(q15) if qh is None else qh
-    return ev.assign(excluded = [ef.reason(qh, t, v) for t, v in zip(ev.peak_time, ev.peak_cfs)])
+    f = pd.DataFrame([ef.features(qh, t, v) for t, v in zip(ev.peak_time, ev.peak_cfs)], index=ev.index)
+    rec = f.to_dict("records")
+    sc = [ef.snow_class(r) for r in rec]
+    return pd.concat([ev, f], axis=1).assign(excluded=[ef.reason(r) for r in rec], snow_class=sc,
+                                             ros_suspect=[c in ("rain_on_snow", "snow_no_ac24") for c in sc])
+
+
+#---------------------------- floods the IV record cannot see -----------------------------------
+
+NWIS_GAP_RATIO = 0.5    # an NWIS annual peak is an IV gap when the IV max around it is below this share of the peak
+
+
+def nwis_gap_peaks(ann: pd.DataFrame, q15: pd.Series, qh: pd.Series, threshold: float, start, end, lon: float,
+                   ev: pd.DataFrame, ef: EventFilter | None = None, match=pd.Timedelta(days=1),
+                   gap_ratio: float = NWIS_GAP_RATIO) -> tuple[pd.DataFrame, pd.Index]:
+    """NWIS annual peaks in [start, end] above `threshold` that the 15-min record misses: no IV within the match window,
+    or IV max there < gap_ratio x the NWIS peak (gage damaged, peak measured indirectly). These are the largest floods
+    (City Creek 2003-12-25: NWIS 8,000 cfs, IV 1.7 cfs). Peak codes are not screened here, as IV peaks are not:
+    nwis_peak_cd carries them (5/6 = regulation, diversion) so one rule can be applied to both sources downstream.
+
+    Peak file times are local standard time; a peak with no time gets local noon. Both are converted to UTC with the
+    longitude's standard offset (round(lon / 15) h); peak_time_known says whether NWIS gave a time.
+    Each recovered peak goes through the same EventFilter as IV peaks (snowmelt from snow cover, plus the daily melt
+    cycle from whatever hourly flow exists before it; minor crest). Returns (rows shaped like detect(), source
+    "nwis_peak") and the index of IV events within the match window of a recovered peak, which saw only part of it"""
+    cols = ["peak_time", "peak_cfs", "source", "utc_offset_h", "peak_time_known", "nwis_peak_cd"]
+    if ann.empty or not np.isfinite(threshold):
+        return pd.DataFrame(columns=cols), pd.Index([])
+    off = pd.Timedelta(hours=-round(lon / 15))                       # local standard -> UTC
+    a = ann[(ann.peak_dt + off >= start) & (ann.peak_dt + off <= end) & (ann.peak_va > threshold)]
+    rows, superseded = [], []
+    for p in a.itertuples():
+        t = p.peak_dt + off
+        w = q15.loc[t - match: t + match].dropna()
+        if len(w) and w.max() >= gap_ratio * p.peak_va:
+            continue                                                  # IV saw this flood
+        near = ev.index[(ev.peak_time - t).abs() <= match] if len(ev) else pd.Index([])
+        superseded += list(near)
+        r = dict(peak_time=t, peak_cfs=float(p.peak_va), source="nwis_peak", utc_offset_h=-off / pd.Timedelta(hours=1),
+                 peak_time_known=bool(getattr(p, "peak_tm_known", True)),
+                 nwis_peak_cd="" if pd.isna(p.peak_cd) else str(p.peak_cd))
+        if ef is not None:
+            f = ef.features(qh, t, float(p.peak_va))
+            sc = ef.snow_class(f)
+            r |= f | dict(excluded=ef.reason(f), snow_class=sc, ros_suspect=sc in ("rain_on_snow", "snow_no_ac24"))
+        else:
+            r |= dict(excluded="", snow_class="", ros_suspect=False)
+        rows.append(r)
+    return pd.DataFrame(rows, columns=None if rows else cols), pd.Index(superseded).unique()
 
 
 #---------------------------- When is the rise start?-------------------------------------------
 
 def last_trough(qh: pd.Series, peak_time, max_lookback: int = MAX_LOOKBACK_H, order_h = TROUGH_ORDER_H):
-    """lower bound for the rise search, the last local min before the peak"""
-    raise NotImplementedError("last_trough: rise-start search not written yet")
+    """lower bound for the rise search, the last local min before the peak (min within +-order_h h). Returns
+    (time, at_limit): at_limit True when no trough was found in max_lookback h and the window start is used"""
+    pre = qh.loc[peak_time - pd.Timedelta(hours=max_lookback):peak_time].interpolate(
+        method="time", limit_area="inside").dropna()
+    if len(pre) < 2:
+        return (pre.index[0] if len(pre) else peak_time), True
+    mins = argrelextrema(pre.values, np.less_equal, order=order_h)[0]   # <= so a flat stretch still has a minimum
+    mins = mins[pre.index[mins] < peak_time]
+    if len(mins):
+        return pre.index[mins[-1]], False
+    return pre.index[0], True
+
+
+def rise_start(qh: pd.Series, peak_time, peak_mag: float):
+    """flow rise onset R (RREDI's rule, lab/experiments/storm-window/peak_detect.py): from the minimum after the last
+    trough, the first hour whose rise exceeds ABS_SLOPE_FRAC x peak for two consecutive hours, or REL_SLOPE x
+    (peak - base) once; R is the hour before. Falls back to the minimum. qh = hourly MAX flow.
+    Returns (R, flow at R, at_limit)"""
+    lo, at_limit = last_trough(qh, peak_time)
+    seg = qh.loc[lo:peak_time].dropna()
+    if seg.empty:
+        return pd.NaT, np.nan, True
+    seg = seg.loc[seg.idxmin():]
+    s, base = seg.diff(), seg.iloc[0]
+    abs_thr, rel_thr = ABS_SLOPE_FRAC * peak_mag, REL_SLOPE * (peak_mag - base)
+    for k in range(1, len(seg)):
+        two = k + 1 < len(seg) and s.iloc[k] > abs_thr and s.iloc[k + 1] > abs_thr
+        if two or s.iloc[k] > rel_thr:
+            return seg.index[k - 1], float(seg.iloc[k - 1]), at_limit
+    return seg.index[0], float(base), at_limit
 
 
 # sparse table for the search? 

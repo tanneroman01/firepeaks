@@ -1,86 +1,81 @@
+"""Climate normals, 1991-2020. Definitions and reasons: lab/experiments/feature-redefinitions/README.md.
+Data: the `climate` input step (firepeaks/inputs/climate.py). No Earth Engine calls here.
+
+per basin
+    PPTAVG_BASIN          mean annual precipitation, cm: sum of the 12 PRISM 1991-2020 monthly normals (800 m)
+    PRECIP_SEAS_IND       Markham (1970) seasonality of those 12 monthly normals: 0 = even, 1 = all in one month
+    SNOW_PCT_PRECIP       share of 1991-2020 precipitation that fell as snow, %: Daymet daily precipitation split by
+                          daily mean air temperature with the storm-phase ramp (sum snow / sum precipitation)
+    RH_BASIN              mean daily relative humidity 1991-2020, %: gridMET (rmin + rmax) / 2
+    PET                   mean annual reference evapotranspiration 1991-2020, mm: gridMET ASCE Penman-Monteith
+                          (the same ET as PPET_90)
+    WD_BASIN              mean annual days with >= 1 mm precipitation 1991-2020 (Daymet)
+per event (calendar month of burst_start, local standard time)
+    AvgMonthly_temp_DegC  PRISM 1991-2020 mean temperature of the event month, deg C
+    AvgMonthly_Precip_cm  PRISM 1991-2020 mean precipitation of the event month, cm
 """
-Derived close replicas, not reproductions (read: close analogues) to GAGES-II static climate normals, recomputed from PRISM 
+from __future__ import annotations
 
-Functions to build features: 
-    PPTAVG_BASIN     mean annual precipitation (cm), 800m PRISM, 1991-2020
-    RH_BASIN         relative humidity watershed mean (%), 800m PRISM 1961-1990 
-    SNOW_PCT_PRECIP  snow percent of total precip (%)
-    PRECIP_SEAS_INDEX Markham (1970) index from monthy 800m PRISM 
-    Avg_Monthly_Precip_cm mean precip (cm) of the month the event falls in 800m PRISM 
+import numpy as np
+import pandas as pd
 
+from firepeaks.inputs import climate as cache
 
-"""
-
-from __future__ import annotations 
-import math 
-import ee
-from firepeaks.config import ee_init
-
-# feature collection from gee to pull from 
-PRISM = "OREGONSTATE/PRISM/Norm91m"
-# months of the year list, need these as strings for the EE api 
-MONTHS = [f"{m:02d}" for m in range(1,13)]
-
-# rain/snow thresh in degC /linear ramp for interp 
-# these are not physically obvious (you may be asking: why not use -1/+3 ramp?!))
-# but we choose these values because monthly MEAN temp stays above freezing even where much of precip falls as snow, these come from a calibration to the 
-# GAGES II values for the SNOW_PCT_PRECIP feature on a random 82 basins and tested on the other half (median absolute error: 3.05 pp, corr 0.945)
-SNOW_T_LOW, SNOW_T_HIGH = -2.0, 5.0 
-
-def init(project: str | None = None):
-    """Earth Engine with EE_PROJECT from .env (or the project given)"""
-    ee_init(project)
-
-def monthly_images(): 
-    ic = ee.ImageCollection(PRISM)
-    return [ee.Image(ic.filter(ee.Filter.eq("system:index", m)).first()) for m in MONTHS] 
-
-def _stack(): 
-    """one image with all attr stacked"""
-    bands = []
-    for m, img in zip(MONTHS, monthly_images()): 
-           bands.append(img.select(["ppt", "tmean", "tmin", "tmax", "tdmean"],[f"ppt_{m}", f"tmean_{m}", f"tmin_{m}", f"tmax_{m}",f"tdmean_{m}"]))
-    return ee.Image.cat(bands)
-
-def basin_normals(features: ee.FeatureCollection, scale: int = 800, 
-                  id: str = "id") -> list[dict]: 
-     """area weighted mean of every monthly PRISM normal band over each feature"""
-     stats = _stack().reduceRegions(collection=features, reducer= ee.Reducer.mean(), scale= scale)
-     return [f["properties"] for f in stats.getInfo()["features"]]
-
-# THE ACTUAL FEATURES, ALL DERIVATIONS OF MONTHLY MEANS 
-
-def rh(tmean_c, tdmean_c):
-    """relative humidity from monthly mean temp and dewpoint"""
-    raise NotImplementedError("rh: stub")
+MM_PER_CM = 10.0
+MONTHS = [f"{m:02d}" for m in range(1, 13)]
+BASIN_COLS = ["PPTAVG_BASIN", "PRECIP_SEAS_IND", "SNOW_PCT_PRECIP", "RH_BASIN", "PET", "WD_BASIN"]
+EVENT_COLS = ["AvgMonthly_temp_DegC", "AvgMonthly_Precip_cm"]
 
 
-def snow_fraction(tmean_c):
-    """fraction of precip falling as snow"""
-    if tmean_c <= SNOW_T_LOW:
-        return 1.0
-    if tmean_c >= SNOW_T_HIGH:
-        return 0.0
-    return (SNOW_T_HIGH - tmean_c) / (SNOW_T_HIGH - SNOW_T_LOW)  # lin ramp between thresh
+def markham(ppt: np.ndarray) -> np.ndarray:
+    """Markham (1970) seasonality index of monthly precipitation, rows = basins, 12 columns Jan..Dec.
+    Each month is a vector of length p_m at angle 30 deg x m; the index is |sum of vectors| / sum p_m.
+    NaN for a row with a missing month or no precipitation."""
+    p = np.asarray(ppt, dtype=float).reshape(-1, 12)
+    ang = np.radians(30.0 * np.arange(12))
+    total = p.sum(axis=1)
+    mag = np.hypot(p @ np.sin(ang), p @ np.cos(ang))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(total > 0, mag / total, np.nan)
 
 
-def markham_seasonality():
-    """Markham (1970) precipitation seasonality index"""
-    raise NotImplementedError("markham_seasonality: stub")
+def basin_features(P: dict, v: pd.DataFrame | None = None) -> pd.DataFrame:
+    """gage_id -> geom_hash + the per-basin normals. `v`: climate.load(P) if already read"""
+    v = cache.load(P) if v is None else v
+    ppt = v[[f"ppt_{m}" for m in MONTHS]].to_numpy(float)
+    out = pd.DataFrame(index=v.index)
+    out["geom_hash"] = v.geom_hash
+    out["PPTAVG_BASIN"] = ppt.sum(axis=1) / MM_PER_CM
+    out["PRECIP_SEAS_IND"] = markham(ppt)
+    out["SNOW_PCT_PRECIP"] = 100 * v.snow_mm / v.p_mm.where(v.p_mm > 0)
+    out["RH_BASIN"] = v.rh_sum / v.n_days
+    out["PET"] = v.eto_mm / v.n_years
+    out["WD_BASIN"] = v.wet_days / v.n_years
+    out["climate_years"] = v.n_years                    # QC: 30 when complete
+    return out
 
 
-# ---- original WIP code (commented out so the module imports) ----
-# # relative humidity is a derivation of temp, GAGES II was daily, this is monthly, we need to correct? 
-# def rh(tmean_c, tdmean_c): 
-#
-#
-#
-# def snow_fraction(tmean_c): 
-#      """fraction of precip falling as snow"""
-#      if tmean_c <= SNOW_T_LOW: 
-#           return 1.0 
-#      if tmean_c >= SNOW_T_HIGH: 
-#           return 0.0
-#      return (SNOW_T_HIGH - tmean_c) / (SNOW_T_HIGH - SNOW_T_LOW) # lin ramp between thresh 
-#
-# def markham_seasonality(): 
+def local_month(t_utc: pd.Series, lon) -> pd.Series:
+    """calendar month in local standard time (UTC offset round(lon / 15) h, no daylight saving): the month the storm
+    fell in where it fell. Only a burst within a few hours of a month boundary is affected"""
+    t = pd.to_datetime(t_utc, utc=True)
+    return (t + pd.to_timedelta(np.round(np.asarray(lon, float) / 15.0), unit="h")).dt.month
+
+
+def event_features(events: pd.DataFrame, P: dict, lon: pd.Series, v: pd.DataFrame | None = None) -> pd.DataFrame:
+    """events (event_id, gage_id, burst_start UTC) -> event_id + the event-month normals.
+    lon: longitude by gage_id (outlet), for the local month. A gage with no cached normals gets NaN"""
+    v = cache.load(P) if v is None else v
+    e = events[["event_id", "gage_id", "burst_start"]].reset_index(drop=True)
+    month = local_month(e.burst_start, e.gage_id.map(lon)).to_numpy()
+    row = v.index.get_indexer(e.gage_id)
+    ok = (row >= 0) & ~np.isnan(month)
+
+    def pick(prefix: str) -> np.ndarray:
+        a = v[[f"{prefix}_{m}" for m in MONTHS]].to_numpy(float)
+        out = np.full(len(e), np.nan)
+        out[ok] = a[row[ok], month[ok].astype(int) - 1]
+        return out
+
+    return pd.DataFrame({"event_id": e.event_id, "AvgMonthly_temp_DegC": pick("tmean"),
+                         "AvgMonthly_Precip_cm": pick("ppt") / MM_PER_CM})

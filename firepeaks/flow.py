@@ -143,7 +143,7 @@ def fetch_iv_year(gage: str, year: int, cache: Path) -> bool:
     d = pd.DataFrame(rows)
     cols = {}
     if len(d):
-        d = d[d.statistic_id == "00011"].assign(t=lambda x: pd.to_datetime(x.time, utc=True))
+        d = d[d.statistic_id == "00011"].assign(t=lambda x: pd.to_datetime(x.time, utc=True, format="ISO8601"))
         for ts, g in d.groupby("time_series_id"):
             g = g.drop_duplicates("t").set_index("t").sort_index()
             q = pd.to_numeric(g.value, errors="coerce")
@@ -221,7 +221,7 @@ def annual_peaks(gage: str, cache: Path, fetch: bool = True) -> pd.DataFrame:
     """the NWIS peak file. peak_dt = date plus time where NWIS has one (LOCAL time, labelled UTC: compare with a >= 1 day
     tolerance). peak_cd keeps the qualification codes (5/6 = regulation or diversion, C = urbanization etc.)"""
     p = Path(cache) / f"{gage}.rdb"
-    empty = pd.DataFrame(columns=["peak_dt", "peak_va", "peak_cd"])
+    empty = pd.DataFrame(columns=["peak_dt", "peak_va", "peak_cd", "peak_tm_known"])
     if not p.exists():
         if not fetch:
             return empty
@@ -231,7 +231,8 @@ def annual_peaks(gage: str, cache: Path, fetch: bool = True) -> pd.DataFrame:
     t = _rdb(p.read_text(encoding="utf-8"))
     if t.empty:
         return empty
-    t["peak_dt"] = pd.to_datetime(t.peak_dt + " " + t.peak_tm.fillna("12:00"), format="%Y-%m-%d %H:%M",
+    t["peak_tm_known"] = t.peak_tm.notna() & (t.peak_tm.fillna("").str.strip() != "")
+    t["peak_dt"] = pd.to_datetime(t.peak_dt + " " + t.peak_tm.where(t.peak_tm_known, "12:00"), format="%Y-%m-%d %H:%M",
                                   errors="coerce").dt.tz_localize("UTC")
     t["peak_va"] = pd.to_numeric(t.peak_va, errors="coerce")
-    return t[["peak_dt", "peak_va", "peak_cd"]].dropna(subset=["peak_dt"])
+    return t[["peak_dt", "peak_va", "peak_cd", "peak_tm_known"]].dropna(subset=["peak_dt"])

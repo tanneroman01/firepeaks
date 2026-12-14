@@ -131,13 +131,15 @@ def n_calls(todo: dict[int, list[str]]) -> int:
     return sum(-(-len(h) // CHUNK) for h in todo.values())
 
 
-def run(cfg: dict, P: dict, dry: bool = False) -> None:
+def run(cfg: dict, P: dict, dry: bool = False, b=None, need=None) -> None:
+    """b / need: basins (gage_id, geometry, geom_hash, area_km2) and gage -> years instead of the study set's"""
     import ee
     from firepeaks.config import ee_init
     ee_init()
     cache = Path(P["snow_cache"])
-    need = years_needed(P)
-    b = basins(P, need)
+    if b is None:
+        need = years_needed(P)
+        b = basins(P, need)
     print(f"   {len(b)} basins with a ready pair, {sum(map(len, need.values()))} gage-years")
 
     proj, last = {}, {}

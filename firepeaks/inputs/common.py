@@ -34,3 +34,34 @@ def exists(*files, overwrite: bool = False) -> bool:
         return True
     return False 
 
+
+
+def all_polygons(P: dict) -> gpd.GeoDataFrame:
+    """every polygon features are built for: gages with a ready pair (the geometry step's vetted polygons, as the snow /
+    tc / study_set steps use them) + the literature polygons. gage_id, geom_hash, source ('gaged' | 'literature'),
+    outlet_lon, outlet_lat (NWIS gage location; the literature site's reported location), geometry (EPSG:4326).
+    The literature step's stored geom_hash is kept (it is the literature id)."""
+    from firepeaks.inputs.snow import basins, years_needed
+    b = basins(P, years_needed(P))[["gage_id", "geom_hash", "geometry"]].assign(source="gaged")
+    site = pd.read_csv(Path(P["flow_screen"]) / "nwis_site_info.csv", dtype={"site_no": str}).set_index("site_no")
+    b["outlet_lon"] = b.gage_id.map(site.dec_long_va)
+    b["outlet_lat"] = b.gage_id.map(site.dec_lat_va)
+    lit = Path(P["literature"])
+    if (lit / "basins.gpkg").exists():
+        lb = gpd.read_file(lit / "basins.gpkg").to_crs(4326)
+        pk = pd.read_csv(lit / "peaks.csv").drop_duplicates("gage_id").set_index("gage_id")
+        lb = lb[["gage_id", "geom_hash", "geometry"]].assign(source="literature",
+                                                              outlet_lon=lb.gage_id.map(pk.lon),
+                                                              outlet_lat=lb.gage_id.map(pk.lat))
+        b = pd.concat([b, lb], ignore_index=True)
+    return gpd.GeoDataFrame(b, geometry="geometry", crs=4326).drop_duplicates(["gage_id", "geom_hash"], keep="last")
+
+
+def outlet_on_basin(basin_5070, outlet_lonlat):
+    """the outlet in EPSG:5070: the gage point itself when it lies inside the polygon (NLDI polygons are not split at
+    the gage, so it usually does: 243 of 267, 2026-12-14), else the nearest point of the polygon (gage coordinates
+    just off the outline; median 0 m, 99th percentile 373 m; worst a literature site at 1.5 km)"""
+    from shapely.geometry import Point
+    from shapely.ops import nearest_points
+    o = gpd.GeoSeries([Point(outlet_lonlat)], crs=4326).to_crs(EQUAL_AREA).iloc[0]
+    return o if basin_5070.contains(o) else nearest_points(basin_5070, o)[0]

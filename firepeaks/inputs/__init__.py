@@ -1,7 +1,8 @@
 """input builders, run in order by scripts/001_build_inputs.py. A step is "module" (calls run) or "module:function";
 modules are imported only when their step runs.
 
-order: candidates -> geometry -> flow_catalog -> unaltered -> flow_pull -> study_set -> aorc -> snow
+order: candidates -> geometry -> flow_catalog -> unaltered -> flow_pull -> study_set -> aorc -> snow -> tc; literature (own basins,
+through the aorc / snow / tc pulls) after those
 """
 import importlib
 
@@ -14,6 +15,14 @@ STEPS = {
     "study_set":    "firepeaks.inputs.study_set",
     "aorc":         "firepeaks.inputs.aorc",
     "snow":         "firepeaks.inputs.snow",
+    "tc":           "firepeaks.window:run_tc",
+    "literature":   "firepeaks.inputs.literature",
+    "tc_dem":       "firepeaks.window:run_tc_dem",
+    "nhdplus_attrs": "firepeaks.inputs.nhdplus_attrs",
+    "statics":      "firepeaks.inputs.statics",
+    "climate":      "firepeaks.inputs.climate",
+    "burn":         "firepeaks.inputs.burn",
+    "flowdist":     "firepeaks.inputs.flowdist",
 }
 
 

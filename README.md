@@ -91,7 +91,7 @@ every screen; thresholds live in `config/default.yaml`.
 | Step | Screen | Threshold |
 |---|---|---|
 | candidates | NWIS gages with 15-min (IV) discharge, 11 western states, NLDI basin | - |
-| | a wildfire (MTBS `Wildfire`; NIFC `WF` from 2024-12-01) burns the basin | >= 5% |
+| | a wildfire (MTBS `Wildfire`; NIFC `WF` from 2024-01-01, NIFC copies of MTBS fires dropped) burns the basin | >= 5% |
 | geometry | interior holes in the polygon | filled |
 | | NLDI polygon area vs NWIS drainage area (GAGES-II polygons exempt) | within 25% |
 | | manual fixes, one row each with a reason: `config/basin_corrections.csv` | drop / use GAGES-II polygon |
@@ -130,7 +130,8 @@ The core modules live in firepeaks/, these modules are importable and used exten
 - cache it keyed on the geometry hash for calc's in next steps 
 
 04_windows.py 
-- search each peak backwards, and output a parquet of event, storm startm storm end, and other info 
+- window [rise onset R - Tc_Kirpich - 2 h, peak], trimmed to the burst: first to last hour with basin-mean AORC
+  >= 0.25 mm/h (Stage D, lab/experiments/storm-window/stage_d.py); one row per peak with window, burst, flags
 
 05_metrics.py 
 - within each events window, compute every temporal metric under every aggregation, then the spatial metrics 

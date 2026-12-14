@@ -11,18 +11,14 @@ build_windows()        -> calls the previous three functions in sequence
 """
 
 from __future__ import annotations 
-import hashlib, json, urllib.request
-from pathlib import Path 
-from typing import Callable
+import hashlib
 import numpy as np 
 import pandas as pd 
 import geopandas as gpd 
 from shapely import set_precision
-from shapely.geometry import Point
 
 EQUAL_AREA = 5070
 MTBS_COLS = ["Event_ID", "Incid_Name", "Incid_Type", "Ig_Date", "BurnBndAc"]
-CACHE = Path(__file__).resolve().parents[1] / "cache" / "streamstats"
 
 # guarding functions to help prevent date and id issues 
 
@@ -79,19 +75,37 @@ def search_periods(fires: pd.DataFrame, min_burned_pct: float, years: float) -> 
     f.loc[f.searched, "next_fire_overlaps"] = nxt < f.loc[f.searched, "search_end"]  # use loc when selecting boolean mask, not wanting to drop False
     return f 
 
-def check_against_events(fires: pd.DataFrame, event_table, gage_ids, min_burned_pct: float) -> pd.DataFrame: 
-    """every gage fir paire in the existing (haleys) event table should be found, with a similar burned %
-    This is just confirming the code replicates previous methods well"""
-    ev = pd.read_csv(event_table, usecols = ["GAGE_ID", "Fire_ID", "burnedarea_per"], low_memory= False) # who cares haha
-    ev = ev.drop_duplicates(["GAGE_ID", "Fire_ID"]).assign(gage_id = lambda d: d.GAGE_ID.map(normalize_gage_id))
-    ev = ev[ev.gage_id.isin(set(gage_ids))]
-    m = ev.merge(fires, left_on = ["gage_id", "Fire_ID"], right_on = ["gage_id", "fire_id"], how = "left")
-    m["found"] = m["fire_id"].notna()
-    m["pct_diff"] = m["burned_pct"] - m["burnedarea_per"]
-    extra = fires[fires.searched].merge(ev[["gage_id", "Fire_ID"]], left_on=["gage_id", "fire_id"],
-                                        right_on = ["gage_id", "Fire_ID"], how = "left", indicator=True)
-    extra = extra[extra["_merge"] == "left_only"].drop(columns=["Fire_ID", "_merge"])  # searched fires not in haley's table
-    return m, extra
+def overlap_exclude(fires: pd.DataFrame, years: float = 3.0, min_pct: float = 5.0) -> pd.DataFrame:
+    """Repeat-fire rule (decided 2026-12-09, chains greedy 2026-12-11). At one gage, two fires that each burned
+    >= min_pct of the basin and ignited less than `years` apart (either order) conflict. Per gage, greedily: the fire
+    with the largest burned share is kept, every fire conflicting with a kept fire is excluded, then the largest
+    still-undecided fire, and so on (ties: the earlier fire first). An excluded fire excludes nothing itself, so in a
+    chain A(50%) - B(40%, A+2 yr) - C(30%, A+4 yr) A and C are kept and B is excluded.
+    Fires below min_pct never conflict and are never excluded (they are still masked from pre-fire records if they
+    reach fires.mask_min_percent).
+
+    Returns a copy with `excluded` ('' or 'repeat_fire'; an existing non-empty reason is kept) and `excluded_by`
+    (fire_id of the kept fire that excluded the row). Rows are flagged, never dropped."""
+    f = fires.copy()
+    f["excluded"] = f["excluded"].fillna("") if "excluded" in f else ""
+    f["excluded_by"] = ""
+    win = pd.Timedelta(days=365.25 * years)
+    ig = pd.to_datetime(f["ig_date"], utc=True)
+    for _, gf in f[f["burned_pct"] >= min_pct].groupby("gage_id"):
+        if len(gf) < 2:
+            continue
+        kept: list = []
+        for i in gf.assign(_ig=ig).sort_values(["burned_pct", "_ig"], ascending=[False, True]).index:
+            hit = next((k for k in kept if abs(ig[i] - ig[k]) < win), None)
+            if hit is None:
+                kept.append(i)
+            else:
+                if f.at[i, "excluded"] == "":
+                    f.at[i, "excluded"] = "repeat_fire"
+                f.at[i, "excluded_by"] = f.at[hit, "fire_id"]
+    return f
+
+
 
 def _to_utc(col: pd.Series, tz: str) -> pd.Series:
     """take a column of times and return them as time zone aware timestamps in UTC, times with no timezones are assumed to be 
@@ -135,62 +149,3 @@ def geom_hash(geom_4326, precision: float = 1e-6) -> str:
     """stable hash of the polygon. Key every downstream cache on this, so that a re-delineated bsin 
     keeps its id"""
     return hashlib.sha1(set_precision(geom_4326, precision).normalize().wkb).hexdigest()[:12]
-
-def _nldi_basin(gid: str, timeout: int = 120): 
-    CACHE.mkdir(parents=True, exist_ok=True)
-    key = CACHE /f"nldi_{gid}.geojson"
-    if not key.exists(): 
-        req = urllib.request.Request(NLDI_BASIN.format(gid = gid), headers= {"Accept": "application/json"})
-        key.write_text(urllib.request.urlopen(req, timeout=timeout).read().decode())
-    feats = json.loads(key.read_text()).get("features") or []
-    return shape(feats[0]["geometry"]) if feats else None
-
-
-# function to ffetch the basins with caching so a re-run resumes and doesnt override 
-
-# def _fetch(region: str, lat: float, lon: float, timeout: int=300, 
- #   CACHE.mkdir(parents=True, exist_ok= True)
- #   key = CACHE / f"{region}_{lat:.6f}_{lon:.6f}.json"
- #   if key.exists(): 
-  #      return json.loads(key.read_text())
- #   url = f"{BASE}/{region}?lat={lat}&lon={lon}"
- #   last = None
- #   for attempt in range(retries): 
- #       try: 
-  #          req = urllib.request.Request(url, headers=)
-
-
-def _end(geom, last: bool) -> dict: 
-    """Get the end and start point of a NHD line, helper function for getting time of conc"""
-    if geom.geom_type == "MultiLineString": 
-        geom = geom.geoms[-1] if last else geom.goems[0]
-    return Point(geom.coords[-1] if last else geom.coords[0])
-
-def flowlines(basin_5070) -> gpd.GeoDataFrame: 
-    """Network + non-network NHD flowlines clipped to the basin, with attributes"""
-    bb = tuple(gpd.GeoSeries([basin_5070], crs = EQUAL_AREA).to_crs(4326).total_bounds)
-    parts = []
-    for layer, is_net in LAYERS.items(): 
-        try: 
-            g = pynhd.WaterData(layer).bybox(bb, box_crs=4326)
-        except ZeroMatchedError:                                     # this is no flowlines in the bounding box
-            continue
-        g.columns = g.columns.str.lower()
-        parts.append(g.assign(network = is_net))
-
-    if not parts:
-        return gpd.GeoDataFrame(columns=["network", "len_km", "geometry"], geometry="geometry", crs = EQUAL_AREA)
-    g = gpd.GeoDataFrame(pd.concat(parts, ignore_index= True), crs =parts[0].crs).to_crs(EQUAL_AREA)
-    g["geometry"] = g.geometry.intersection(basin_5070)
-    g = g[~geometry.is_empty].copy()
-    g["len_km"] = g.length / 1000
-    return g 
-
-
-def sinuosity(main: gpd.GeoDataFrame) -> float: 
-    """Mainstem channel length over the straight distance between head and outlet"""
-    if main is None or main.empty: 
-        return float("nan")
-    m = main.sort_values(by="hydroseq") # hydroseq increases upstream 
-    d = _end(m.geometry.iloc[0], last = True).distance(_end(m.geometry.iloc[-1], last = False)) 
-    return float(m.length.sum() / d ) if d > 0 else float("nan")

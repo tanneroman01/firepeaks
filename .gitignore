@@ -1,18 +1,23 @@
-# Very large input files
-inputs/mtbs_perims_DD.shp
-inputs/mtbs_perims_DD.dbf
+# Data folders: regenerable or re-downloadable. Anchored with a leading "/" so they match only at the repo root
+# (an unanchored "inputs/" also matched the code package firepeaks/inputs/ and hid new modules from git)
+/inputs/
+/outputs/
+/logs/
+/cache/
 
 # Claude Code notes (local only)
 CLAUDE.md
+.claude/
 
-# Local environment and caches
+# Python, local environment, build metadata
 .venv/
 __pycache__/
-cache/
+*.py[cod]
+*.egg-info/
 
-# Data: regenerable or re-downloadable
-outputs/
-inputs/gagesii_sept2011/
+# local databases (HTTP request caches)
+*.sqlite
+*.sqlite-journal
 
-# local secrets
+# local secrets (.env.example is the template and is tracked)
 .env

@@ -6,9 +6,15 @@ steps (inputs.candidates.steps, run in this order; each skips if its outputs exi
     sites   NWIS sites with IV discharge in the 11 western states    -> nwis_sites.csv
     basins  NLDI basin for each site, one cached geojson per site      -> {site}.geojson, nldi_status.csv
     merge   merge the cached basins                                    -> nldi_basins_merged.gpkg
-    fires   NIFC WFIGS perimeters discovered since SINCE (MTBS is local) -> nifc_perims.gpkg
+    fires   NIFC WFIGS perimeters discovered since nifc_since (MTBS is local) -> {candidates}/nifc_perims.gpkg
     pairs   each fire on its own vs each basin, keep wildfires burning >= min_pct of the basin
-                                        -> fire_basin_pairs_5pct.csv, basins_5pct.gpkg, wildfires_5pct.gpkg
+                                        -> {candidates}/fire_basin_pairs_5pct.csv, basins_5pct.gpkg, wildfires_5pct.gpkg
+sites/basins/merge write to {nldi_out}; fires/pairs to {candidates} (separate since the 2024-gap fix, 2026-11-30)
+
+2024 gap: MTBS 2024 is incomplete (no Park, Line, Bridge, Airport, Davis ...), so NIFC starts 2024-01-01 and overlaps
+MTBS for most of 2024. A NIFC perimeter is dropped as a duplicate of an MTBS fire (nifc_duplicates) when the two share
+an IRWIN id, or when one MTBS perimeter covers > nifc_dup_overlap of it and ignitions are <= nifc_dup_days apart. The
+date test keeps reburns: a 2025 fire inside a 2020 MTBS perimeter is a new fire.
 
 """
 
@@ -26,7 +32,7 @@ import pandas as pd
 import geopandas as gpd
 import requests
 import shapely
-from firepeaks.inputs.common import EQUAL_AREA, exists 
+from firepeaks.inputs.common import EQUAL_AREA, exists
 
 # ---------------------------------- CONFIG ----------------------------------
 NLDI_URL = "https://api.water.usgs.gov/nldi/linked-data/nwissite/USGS-{}/basin"
@@ -34,9 +40,9 @@ NIFC = ("https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/"
         "WFIGS_Interagency_Perimeters/FeatureServer/0")
 # ---------------------------------- STEPS ----------------------------------
 
-def step_sites(out: Path, states_file: Path, states: list[str], overwrite: bool = False) -> pd.DataFrame | None: 
+def step_sites(out: Path, states_file: Path, states: list[str], overwrite: bool = False) -> pd.DataFrame | None:
     """every NWIS site with instantaneous discharge (00060) in the names states"""
-    if exists(out / "nwis_sites.csv", overwrite = overwrite): 
+    if exists(out / "nwis_sites.csv", overwrite = overwrite):
         return None
     from pygeohydro import NWIS
     st = gpd.read_file(states_file)
@@ -90,7 +96,7 @@ def step_basins(out: Path, pause: float = 4.6) -> pd.Series:
 
 def step_merge(out: Path, overwrite: bool = False) -> gpd.GeoDataFrame | None:
     """one layer with every cached basin"""
-    if exists(out / "nldi_basins_merged.gpkg", overwrite = overwrite): 
+    if exists(out / "nldi_basins_merged.gpkg", overwrite = overwrite):
         return None
     parts = []
     for f in out.glob("*.geojson"):
@@ -110,11 +116,11 @@ def _nifc_date_fields() -> list[str]:
     return [f["name"] for f in meta["fields"] if f["type"] == "esriFieldTypeDate"]
 
 
-def step_fires(out: Path, since: date, overwrite: bool = False) -> gpd.GeoDataFrame:
+def step_fires(out: Path, since: date, overwrite: bool = False, basins_dir: Path | None = None) -> gpd.GeoDataFrame:
     """every NIFC perimeter discovered since `since` inside the basins' bounding box, all fields"""
-    if exists(out / "nifc_perims.gpkg", overwrite = overwrite): 
+    if exists(out / "nifc_perims.gpkg", overwrite = overwrite):
         return None
-    basins = gpd.read_file(out / "nldi_basins_merged.gpkg")
+    basins = gpd.read_file((basins_dir or out) / "nldi_basins_merged.gpkg")
     xmin, ymin, xmax, ymax = basins.total_bounds
     params = {
         "where": f"attr_FireDiscoveryDateTime >= DATE '{since}'",
@@ -145,29 +151,77 @@ def step_fires(out: Path, since: date, overwrite: bool = False) -> gpd.GeoDataFr
         if c in perims:
             perims[c] = pd.to_datetime(perims[c], unit="ms")
     perims.to_file(out / "nifc_perims.gpkg", layer="perims", driver="GPKG")
-    print(len(perims), "perimeters in bounding box")   # 7,298 on 2026-10-30
+    print(len(perims), "perimeters in bounding box")   # 7,298 on 2026-10-30 (since 2024-12-01)
     return perims
 
 
-def step_pairs(out: Path, mtbs_file: Path, min_pct: float, wildfire_types: list[str], overwrite: bool = False) -> pd.DataFrame | None:
+def _irwin(s: pd.Series) -> pd.Series:
+    """IRWIN ids in one form ({GUID} / guid -> GUID); blank -> NA"""
+    s = s.astype("string").str.strip().str.strip("{}").str.upper()
+    return s.where(s.str.len() > 0)
+
+
+def nifc_duplicates(fires: gpd.GeoDataFrame, overlap: float = 0.5, days: int = 30) -> pd.DataFrame:
+    """NIFC rows of `fires` (EPSG 5070, source / fire_id / fire_date / irwin columns) that are an MTBS fire already in
+    the set. One row per duplicate: NIFC index, the MTBS fire_id it matched, how (irwin | overlap), and the share of the
+    NIFC perimeter that MTBS perimeter covers"""
+    n = fires[fires.source == "NIFC"]
+    m = fires[fires.source == "MTBS"]
+    rows = []
+    by_irwin = m.dropna(subset=["irwin"]).drop_duplicates("irwin").set_index("irwin").fire_id
+    for i, ir in n.irwin.dropna().items():
+        if ir in by_irwin.index:
+            rows.append(dict(nifc_idx=i, mtbs_fire_id=by_irwin[ir], how="irwin", share=np.nan))
+    ni, mi = m.sindex.query(n.geometry, predicate="intersects")
+    if len(ni):
+        a, b = n.iloc[ni], m.iloc[mi]
+        share = (shapely.area(shapely.intersection(a.geometry.values, b.geometry.values))
+                 / shapely.area(a.geometry.values))
+        dt = (a.fire_date.to_numpy() - b.fire_date.to_numpy()) / np.timedelta64(1, "D")
+        ok = (share > overlap) & (np.abs(dt) <= days)
+        rows += [dict(nifc_idx=x, mtbs_fire_id=y, how="overlap", share=v)
+                 for x, y, v in zip(a.index[ok], b.fire_id.to_numpy()[ok], share[ok])]
+    d = pd.DataFrame(rows, columns=["nifc_idx", "mtbs_fire_id", "how", "share"])
+    return d.sort_values("how").drop_duplicates("nifc_idx")     # irwin sorts before overlap
+
+
+def step_pairs(out: Path, mtbs_file: Path, min_pct: float, wildfire_types: list[str], overwrite: bool = False,
+               basins_dir: Path | None = None, dup_overlap: float = 0.5, dup_days: int = 30) -> pd.DataFrame | None:
     """test each fire on its own against each basin, keep every wildfire that burned at least
-    MIN_PCT of the basin. writes the pairs and the basins and fires that appear in them"""
+    MIN_PCT of the basin. writes the pairs and the basins and fires that appear in them, and nifc_duplicates.csv
+    (the NIFC perimeters dropped as MTBS fires already in the set)"""
     files = [out / "fire_basin_pairs_5pct.csv", out / "basins_5pct.gpkg", out / "wildfires_5pct.gpkg"]
-    if exists(*files, overwrite = overwrite): 
+    if exists(*files, overwrite = overwrite):
         return None
-    basins = gpd.read_file(out / "nldi_basins_merged.gpkg")
+    basins = gpd.read_file((basins_dir or out) / "nldi_basins_merged.gpkg")
     mtbs = gpd.read_file(mtbs_file)
     nifc = gpd.read_file(out / "nifc_perims.gpkg")
 
     # make the two sources "mergable", every original column is kept for the fires file
     # (MTBS is not clipped to the western states: clipping would cut perimeters at state lines)
     mtbs = mtbs.assign(source="MTBS", fire_id=mtbs["Event_ID"], fire_name=mtbs["Incid_Name"],
-                       fire_date=pd.to_datetime(mtbs["Ig_Date"]), fire_type=mtbs["Incid_Type"])
+                       fire_date=pd.to_datetime(mtbs["Ig_Date"]), fire_type=mtbs["Incid_Type"],
+                       irwin=_irwin(mtbs["irwinID"]))
+    nifc_irwin = pd.Series(pd.NA, index=nifc.index, dtype="string")
+    for c in ("attr_IrwinID", "poly_IRWINID"):
+        if c in nifc:
+            nifc_irwin = nifc_irwin.fillna(_irwin(nifc[c]))
+    fd = pd.to_datetime(nifc["attr_FireDiscoveryDateTime"])
     nifc = nifc.assign(source="NIFC", fire_id=nifc["OBJECTID"].astype(int).astype(str), fire_name=nifc["poly_IncidentName"],
-                       fire_date=nifc["attr_FireDiscoveryDateTime"], fire_type=nifc["attr_IncidentTypeCategory"])
+                       fire_date=fd.dt.tz_localize(None) if fd.dt.tz is not None else fd,
+                       fire_type=nifc["attr_IncidentTypeCategory"], irwin=nifc_irwin)
     all_fires = pd.concat([mtbs.to_crs(EQUAL_AREA), nifc.to_crs(EQUAL_AREA)], ignore_index=True)
     all_fires = all_fires[all_fires["fire_type"].isin(wildfire_types)].reset_index(drop=True)
     all_fires["geometry"] = all_fires.geometry.make_valid()
+
+    # NIFC overlaps MTBS from nifc_since to MTBS's last fire: keep MTBS, drop the NIFC copy of the same fire
+    dup = nifc_duplicates(all_fires, dup_overlap, dup_days)
+    nf = all_fires.loc[dup.nifc_idx]
+    dup = dup.assign(nifc_fire_id=nf.fire_id.to_numpy(), nifc_name=nf.fire_name.to_numpy(),
+                     nifc_date=nf.fire_date.to_numpy())
+    dup.drop(columns="nifc_idx").to_csv(out / "nifc_duplicates.csv", index=False)
+    all_fires = all_fires.drop(index=dup.nifc_idx).reset_index(drop=True)
+    print(f"{len(dup)} NIFC perimeters dropped as MTBS duplicates {dup.how.value_counts().to_dict()}")
     print(all_fires["source"].value_counts().to_dict(), "wildfires")
 
     # some basins have invalid geometry, which breaks the intersection
@@ -203,20 +257,23 @@ def step_pairs(out: Path, mtbs_file: Path, min_pct: float, wildfire_types: list[
           .sort_values("fire_date", kind="stable").to_crs(4326))
     f5.to_file(out / "wildfires_5pct.gpkg", layer="fires", driver="GPKG")
 
-    print(f"{len(pairs)} fire-basin pairs; {len(f5)} fires; {len(b5)} basins")   
+    print(f"{len(pairs)} fire-basin pairs; {len(f5)} fires; {len(b5)} basins")
     return pairs
 
 
-def run(cfg: dict, P: dict) -> None: 
+def run(cfg: dict, P: dict) -> None:
     c = cfg["inputs"]["candidates"]
     out, ow = P["nldi_out"], c.get("overwrite", False)
+    fo = P.get("candidates", out)                     # fires + pairs outputs
     out.mkdir(parents = True, exist_ok = True)
+    fo.mkdir(parents = True, exist_ok = True)
     steps = {
         "sites": lambda: step_sites(out, P["states"], c["states"], ow),
         "basins": lambda: step_basins(out, c["nldi_pause_s"]),
         "merge": lambda: step_merge(out, ow),
-        "fires": lambda: step_fires(out, date.fromisoformat(str(c["nifc_since"])), ow),
-        "pairs": lambda: step_pairs(out, P["mtbs"], c["min_pct"], c["wildfire_types"], ow),
+        "fires": lambda: step_fires(fo, date.fromisoformat(str(c["nifc_since"])), ow, basins_dir=out),
+        "pairs": lambda: step_pairs(fo, P["mtbs"], c["min_pct"], c["wildfire_types"], ow, basins_dir=out,
+                                    dup_overlap=c.get("nifc_dup_overlap", 0.5), dup_days=c.get("nifc_dup_days", 30)),
     }
     bad = [s for s in c["steps"] if s not in steps]
     if bad:

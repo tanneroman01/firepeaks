@@ -145,25 +145,12 @@ def nlcd(b: gpd.GeoDataFrame, years: pd.Series, cache: Path, batch: int = 20) ->
 # ------------------------------------------------------------------ canals (NHDPlus V2)
 
 def _wfs(layer: str, bounds, page: int = 2000) -> list[dict]:
-    out, start = [], 0
-    while True:
-        q = dict(service="WFS", version="2.0.0", request="GetFeature", typeNames=f"wmadata:{layer}",
-                 outputFormat="application/json", count=page, startIndex=start, propertyName="fcode,the_geom",
-                 bbox=",".join(f"{v:.6f}" for v in bounds) + ",urn:ogc:def:crs:OGC:1.3:CRS84")
-        req = urllib.request.Request(f"{WFS}?" + urllib.parse.urlencode(q), headers={"User-Agent": "firepeaks"})
-        for k in range(4):                         # the service sometimes returns an error page; transient
-            try:
-                feats = [f for f in json.loads(urllib.request.urlopen(req, timeout=300).read().decode())["features"]
-                         if f.get("geometry")]
-                break
-            except (ValueError, KeyError, OSError):
-                if k == 3:
-                    raise
-                time.sleep(5 * (k + 1))
-        out += feats
-        if len(feats) < page:
-            return out
-        start += page
+    """GeoJSON features (fcode + geometry) of an NHDPlus V2 flowline layer in the box. Via the NHGF Feature Data Service:
+    the WMA GeoServer this used is gone (HTTP 410, 2026-12); same layers and fields"""
+    from firepeaks import nhgf
+    g = nhgf.features(layer, bounds, ["fcode"])
+    return [{"properties": {"fcode": f}, "geometry": geom.__geo_interface__}
+            for f, geom in zip(g.get("fcode", []), g.geometry) if geom is not None]
 
 
 def flowline_km(geom, h: str, cache: Path) -> dict[str, float]:
