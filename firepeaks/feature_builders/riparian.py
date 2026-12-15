@@ -8,10 +8,6 @@
 """
 from __future__ import annotations
 
-import sys
-import warnings
-from pathlib import Path
-
 import numpy as np
 
 BUFFER_M = 100.0
@@ -30,15 +26,13 @@ def nhdplus_riparian(basin_5070, lines_5070) -> float:
 def dem_riparian(basin_5070) -> float:
     from rasterio.features import rasterize
     from scipy.ndimage import distance_transform_edt
-    import firepeaks.feature_builders.dem as dem 
+    from firepeaks import dem
     x0, y0, x1, y1 = basin_5070.bounds
     path = dem.fetch_dem(x0 - PAD_M, y0 - PAD_M, x1 + PAD_M, y1 + PAD_M)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        grid, fdir, acc = fd._grid(path)
-    a_km2 = np.asarray(acc) * (fd.RES_M / 1000) ** 2
+    grid, _, fdir, acc = dem.condition(path)
+    a_km2 = np.asarray(acc) * (dem.RES_M / 1000) ** 2
     basin = rasterize([(basin_5070, 1)], out_shape=a_km2.shape, transform=grid.affine, fill=0).astype(bool)
-    dist = distance_transform_edt(a_km2 < DEM_CHANNEL_KM2, sampling=fd.RES_M)
+    dist = distance_transform_edt(a_km2 < DEM_CHANNEL_KM2, sampling=dem.RES_M)
     return float(100 * (basin & (dist <= BUFFER_M)).sum() / basin.sum())
 
 

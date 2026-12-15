@@ -20,9 +20,10 @@ import sys
 import numpy as np
 import pandas as pd
 from firepeaks.config import load
-import firepeaks.post_fire_peaks as post
+import firepeaks.peaks as pk
 import firepeaks.flow as flow
 import firepeaks.window as window
+from firepeaks.inputs.tc import load_tc
 from firepeaks.precip import read_hourly
 
 cfg, P = load(sys.argv[1] if len(sys.argv) > 1 else None)
@@ -34,14 +35,14 @@ lit = P["s02"] / "peaks_literature.parquet"                     # 02b_literature
 if lit.exists():
     peaks = pd.concat([peaks, pd.read_parquet(lit)], ignore_index=True)
 ev = peaks[peaks.excluded == ""]
-tc = window.load_tc(P)
-LOOK = pd.Timedelta(hours=post.MAX_LOOKBACK_H + 24)
+tc = load_tc(P)
+LOOK = pd.Timedelta(hours=pk.MAX_LOOKBACK_H + 24)
 
 rows = []
 for g, ge in ev.groupby("gage_id"):
     if (ge.source == "iv").any():                             # date-only peaks need no flow record
         q = flow.load_iv(g, P["iv_cache"], ge.peak_time.min() - LOOK, ge.peak_time.max() + pd.Timedelta(hours=1))
-        qh = post.hourly_max(q)
+        qh = pk.hourly_max(q)
     try:
         hourly = read_hourly(P["s03"], g)
     except FileNotFoundError:
@@ -60,7 +61,7 @@ for g, ge in ev.groupby("gage_id"):
                                                   W["wet_stat"], W["wet_mm"], W["tc_mult"], W["search_back_h"],
                                                   W["date_rise_lead_h"], W["date_gap_h"]))
             continue
-        R, qR, lim = post.rise_start(qh, e.peak_time, e.peak_cfs)
+        R, qR, lim = pk.rise_start(qh, e.peak_time, e.peak_cfs)
         base = dict(event_id=e.event_id, gage_id=g, fire_id=e.fire_id, peak_time=e.peak_time, peak_cfs=e.peak_cfs,
                     source=src, window_method="rise_tc", rise_time=R, rise_cfs=qR, rise_at_limit=lim,
                     rise_h=(e.peak_time - R) / pd.Timedelta(hours=1) if pd.notna(R) else np.nan, tc_h=tch)

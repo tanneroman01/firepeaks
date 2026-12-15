@@ -16,7 +16,6 @@ from __future__ import annotations
 import sys
 import time
 from pathlib import Path
-import numpy as np
 import pandas as pd
 from firepeaks.config import load
 from firepeaks.precip import basin_hourly

@@ -24,7 +24,7 @@ date test keeps reburns: a 2025 fire inside a 2020 MTBS perimeter is a new fire.
 # NIFC perimeters are live data, rerunning fires + pairs will not give the NIFC rows exactly
 
 from __future__ import annotations
-import io, json, sys, time, zipfile
+import json, time
 from datetime import date
 from pathlib import Path
 import numpy as np

@@ -85,14 +85,13 @@ def run_pull(cfg: dict, P: dict) -> pd.DataFrame:
     pre0, post1 = windows(pairs, cfg["peaks"]["record_start"], cfg["fires"]["post_fire_yrs"], c["pre_years_max"])
     pairs["pre_start"], pairs["post_end"] = pre0, post1
 
-    # years to fetch: the pair's screening window, or with events.scope whole_record the gage's whole 15-min record
-    # from peaks.record_start (02_peaks then searches all of it; the screens below still use the pair windows)
-    whole = cfg.get("events", {}).get("scope") == "whole_record"
+    # years to fetch: the gage's whole 15-min record from peaks.record_start (02_peaks searches all of it; the
+    # screens below still use the pair windows)
     first = pd.Timestamp(cfg["peaks"]["record_start"]).year
     years: dict[str, set[int]] = {}
     for r in pairs.itertuples():
-        y0 = max(first if whole else r.pre_start.year, r.begin_date.year)
-        y1 = r.end_date.year if whole else min(r.post_end.year, r.end_date.year)
+        y0 = max(first, r.begin_date.year)
+        y1 = r.end_date.year
         years.setdefault(r.site_no, set()).update(range(y0, min(y1, pd.Timestamp.now().year) + 1))
     print(f"   {len(pairs)} pairs, {len(years)} gages, {sum(map(len, years.values()))} gage-years "
           f"(cached years are skipped)", flush=True)

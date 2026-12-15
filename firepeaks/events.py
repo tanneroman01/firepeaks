@@ -43,13 +43,10 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import firepeaks.time_util as timing 
 
 PHASES = ("pre", "post", "recovering", "recovered")
 UNBURNED = ("pre", "recovered")
-
-
-def _utc(s) -> pd.Series:
-    return pd.to_datetime(s, utc=True)
 
 
 def _offset(years: float):
@@ -61,9 +58,9 @@ def attribute(peaks: pd.DataFrame, fires: pd.DataFrame, post_yrs: float = 3.0, r
     """peaks (gage_id, peak_time UTC, any other columns) + the columns above. fires: gage_id, fire_id, ig_date,
     burned_pct, optionally excluded. Row order and index of `peaks` are kept"""
     out = peaks.copy()
-    t = _utc(out.peak_time)
+    t = timing.utc(out.peak_time)
     f = fires[fires.burned_pct >= min_pct].copy()
-    f["ig_date"] = _utc(f.ig_date)
+    f["ig_date"] = timing.utc(f.ig_date)
     f["fire_id"] = f.fire_id.astype(str)
     f["excluded"] = f["excluded"].fillna("").astype(str) if "excluded" in f else ""
     f = f.sort_values(["gage_id", "ig_date"])
@@ -115,9 +112,8 @@ def unburned_record(q: pd.Series, fires: pd.DataFrame, recovered_yrs: float = 10
     pre-fire threshold when a gage has several fires), and it uses every unburned year instead of at most 20 before one
     fire. Gages left with < peaks.min_years get no threshold and no events: frequent repeat fires are outside the study's
     scope (user, 2026-12-14)"""
-    from firepeaks.pre_fire_peaks import utc
     q = q.copy()
     for ig in fires.loc[fires.burned_pct >= min_pct, "ig_date"]:
-        t0 = utc(ig)
+        t0 = timing.utc(ig)
         q.loc[t0:t0 + _offset(recovered_yrs)] = np.nan
     return q

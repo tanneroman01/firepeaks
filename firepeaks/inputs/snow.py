@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 import pandas as pd
 import geopandas as gpd
-from firepeaks.sites import EQUAL_AREA, geom_hash
+from firepeaks.inputs.common import EQUAL_AREA, screened_basins
 
 NDSI_MIN = 10          # MOD10A1 C6+ reports NDSI x 100 where snow is possible; n_snow40 keeps the C5 cut (0.40) too
 SWE_MIN_MM = 1.0       # Daymet: a pixel "has snow" at >= 1 mm SWE; n_snow10 (>= 10 mm) is pulled too
@@ -43,37 +43,24 @@ SOURCES = {
 }
 
 
-def basins(P: dict, gages) -> gpd.GeoDataFrame:
-    """the vetted polygons of the given gages (geometry step), EPSG:4326, with geom_hash and area: the same polygons
-    and hash the study_set step writes to {s01}, so this step does not depend on study_set having run"""
-    b = gpd.read_file(P["flow_screen"] / "basins_checked.gpkg")
-    b = b[b.site_no.isin(set(gages))].rename(columns={"site_no": "gage_id"})[["gage_id", "geometry"]]
-    b = b.to_crs(4326).reset_index(drop=True)
-    b["geom_hash"] = b.geometry.map(geom_hash)
-    b["area_km2"] = b.to_crs(EQUAL_AREA).area / 1e6
-    return b
+def ready_gages(P: dict) -> set[str]:
+    r = pd.read_csv(P["flow_screen"] / "pairs_ready.csv", dtype={"site_no": str})
+    return set(r.loc[r.ready.astype(bool), "site_no"])
 
 
-def years_needed(P: dict, scope: str | None = None) -> dict[str, set[int]]:
+def years_needed(cfg: dict, P: dict) -> dict[str, set[int]]:
     """gage -> calendar years its events need (capped at this year). Shared by the snow, aorc and climate steps.
     scope (default: config events.scope)
       whole_record  the gage's whole 15-min record from the NWIS catalog (begin_date -> end_date), from
                     peaks.record_start: 02_peaks searches all of it (decided 2026-12-14)
       post_fire     its ready pairs' windows (pre_start -> post_end), the original per-pair search"""
-    from firepeaks.config import load
-    cfg = load()[0]
-    scope = scope or cfg.get("events", {}).get("scope", "post_fire")
     r = pd.read_csv(P["flow_screen"] / "pairs_ready.csv", dtype={"site_no": str})
     r = r[r.ready.astype(bool)]
     now = pd.Timestamp.now().year
+    first = pd.Timestamp(cfg["peaks"]["record_start"]).year
     out: dict[str, set[int]] = {}
-    if scope == "whole_record":
-        first = pd.Timestamp(cfg["peaks"]["record_start"]).year
-        for g, a, z in zip(r.site_no, pd.to_datetime(r.begin_date), pd.to_datetime(r.end_date)):
-            out.setdefault(g, set()).update(range(max(a.year, first), min(z.year, now) + 1))
-        return out
-    for g, a, z in zip(r.site_no, pd.to_datetime(r.pre_start), pd.to_datetime(r.post_end)):
-        out.setdefault(g, set()).update(range(a.year, min(z.year, now) + 1))
+    for g, a, z in zip(r.site_no, pd.to_datetime(r.begin_date), pd.to_datetime(r.end_date)):
+        out.setdefault(g, set()).update(range(max(a.year, first), min(z.year, now) + 1))
     return out
 
 
@@ -146,12 +133,12 @@ def n_calls(todo: dict[int, list[str]]) -> int:
 def run(cfg: dict, P: dict, dry: bool = False, b=None, need=None) -> None:
     """b / need: basins (gage_id, geometry, geom_hash, area_km2) and gage -> years instead of the study set's"""
     import ee
-    from firepeaks.config import ee_init
+    from firepeaks.ee_utils import ee_init
     ee_init()
     cache = Path(P["snow_cache"])
     if b is None:
-        need = years_needed(P)
-        b = basins(P, need)
+        need = years_needed(cfg, P)
+        b = screened_basins(P, need)
     print(f"   {len(b)} basins with a ready pair, {sum(map(len, need.values()))} gage-years")
 
     proj, last = {}, {}

@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from firepeaks.inputs import climate as cache
+import firepeaks.time_util as timing 
 
 MM_PER_CM = 10.0
 MONTHS = [f"{m:02d}" for m in range(1, 13)]
@@ -55,19 +56,13 @@ def basin_features(P: dict, v: pd.DataFrame | None = None) -> pd.DataFrame:
     return out
 
 
-def local_month(t_utc: pd.Series, lon) -> pd.Series:
-    """calendar month in local standard time (UTC offset round(lon / 15) h, no daylight saving): the month the storm
-    fell in where it fell. Only a burst within a few hours of a month boundary is affected"""
-    t = pd.to_datetime(t_utc, utc=True)
-    return (t + pd.to_timedelta(np.round(np.asarray(lon, float) / 15.0), unit="h")).dt.month
-
 
 def event_features(events: pd.DataFrame, P: dict, lon: pd.Series, v: pd.DataFrame | None = None) -> pd.DataFrame:
     """events (event_id, gage_id, burst_start UTC) -> event_id + the event-month normals.
     lon: longitude by gage_id (outlet), for the local month. A gage with no cached normals gets NaN"""
     v = cache.load(P) if v is None else v
     e = events[["event_id", "gage_id", "burst_start"]].reset_index(drop=True)
-    month = local_month(e.burst_start, e.gage_id.map(lon)).to_numpy()
+    month = timing.local_month(e.burst_start, e.gage_id.map(lon)).to_numpy()
     row = v.index.get_indexer(e.gage_id)
     ok = (row >= 0) & ~np.isnan(month)
 

@@ -50,7 +50,7 @@ def terrain_stats(basin_5070, outlet_5070) -> dict:
     """the terrain statistics for one basin; needs ee.Initialize(). outlet_5070 from common.outlet_on_basin"""
     import ee
     import geopandas as gpd
-    from firepeaks.config import get
+    from firepeaks.ee_utils import get
     to4326 = lambda g: gpd.GeoSeries([g], crs=EQUAL_AREA).to_crs(4326).iloc[0]
     region = ee.Geometry(to4326(basin_5070).__geo_interface__)
     near = basin_5070.intersection(outlet_5070.buffer(OUTLET_BUF_M))

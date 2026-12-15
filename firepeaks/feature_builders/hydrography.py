@@ -12,8 +12,6 @@ Source: NHDPlus V2
 
 
 from __future__  import annotations 
-import os 
-from pathlib import Path 
 
 
 import geopandas as gpd

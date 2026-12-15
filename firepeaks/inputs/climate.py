@@ -46,7 +46,7 @@ def _fc(b: gpd.GeoDataFrame):
 
 def _rows(fc, img, **kw) -> pd.DataFrame:
     import ee
-    from firepeaks.config import get
+    from firepeaks.ee_utils import get
     r = get(img.reduceRegions(collection=fc, reducer=ee.Reducer.mean(), tileScale=4, **kw))
     return pd.DataFrame([f["properties"] for f in r["features"]]).set_index("geom_hash")
 
@@ -83,14 +83,14 @@ def year_image(year: int, t50: float, ramp: float):
     return d.addBands(g), ee.ImageCollection(DAYMET).first().projection()
 
 
-def years_needed(P: dict) -> dict[str, set[int]]:
+def years_needed(cfg: dict, P: dict) -> dict[str, set[int]]:
     """geom_hash -> years of daily gridMET its events need: every year the event search covers (inputs.snow.years_needed,
     which follows config events.scope) plus the year before each, for the 90-day PPET_90 window"""
     from firepeaks.inputs.common import all_polygons
     from firepeaks.inputs.snow import years_needed as gage_years
     h = all_polygons(P).drop_duplicates("gage_id", keep="last").set_index("gage_id").geom_hash
     out: dict[str, set[int]] = {}
-    for g, ys in gage_years(P).items():
+    for g, ys in gage_years(cfg, P).items():
         if g in h:
             out.setdefault(h[g], set()).update(set(ys) | {y - 1 for y in ys})
     lit = Path(P["literature"]) / "peaks.csv"
@@ -105,7 +105,7 @@ def years_needed(P: dict) -> dict[str, set[int]]:
 def gridmet_year(fc, year: int) -> pd.DataFrame:
     """daily basin-mean pr and eto for every feature, one reduction (all days as bands)"""
     import ee
-    from firepeaks.config import get
+    from firepeaks.ee_utils import get
     col = ee.ImageCollection(GRIDMET).select(["pr", "eto"]).filterDate(f"{year}-01-01", f"{year + 1}-01-01")
     r = get(col.toBands().reduceRegions(collection=fc, reducer=ee.Reducer.mean(), scale=4000, tileScale=4))
     rows = []
@@ -120,8 +120,8 @@ def gridmet_year(fc, year: int) -> pd.DataFrame:
     return d
 
 
-def run_gridmet(P: dict, geo: gpd.GeoDataFrame, cache: Path, batch: int, workers: int, dry: bool) -> None:
-    need = years_needed(P)
+def run_gridmet(cfg: dict, P: dict, geo: gpd.GeoDataFrame, cache: Path, batch: int, workers: int, dry: bool) -> None:
+    need = years_needed(cfg, P)
     by_year: dict[int, list[str]] = {}
     for h, ys in need.items():
         if h in set(geo.geom_hash):
@@ -164,7 +164,7 @@ def load_gridmet(P: dict, geom_hash: str) -> pd.DataFrame:
 
 
 def run(cfg: dict, P: dict, dry: bool = False, b: gpd.GeoDataFrame | None = None) -> None:
-    from firepeaks.config import ee_init
+    from firepeaks.ee_utils import ee_init
     from firepeaks.inputs.common import all_polygons
     c = cfg["inputs"].get("climate", {})
     cache = Path(P["climate"])
@@ -183,7 +183,7 @@ def run(cfg: dict, P: dict, dry: bool = False, b: gpd.GeoDataFrame | None = None
     print(f"   climate: {len(geo)} polygons; PRISM normals for {len(todo_p)}, daily years "
           f"{sum(bool(v) for v in todo_y.values())}/{len(YEARS)} incomplete; ~{n_calls} Earth Engine reductions")
     if dry:
-        run_gridmet(P, geo, cache, batch, workers, dry=True)
+        run_gridmet(cfg, P, geo, cache, batch, workers, dry=True)
         return
     ee_init()
     cache.mkdir(parents=True, exist_ok=True)
@@ -191,7 +191,7 @@ def run(cfg: dict, P: dict, dry: bool = False, b: gpd.GeoDataFrame | None = None
     if (cache / "basins.csv").exists():
         reg = pd.concat([pd.read_csv(cache / "basins.csv", dtype=str), reg])
     reg.drop_duplicates(["gage_id", "geom_hash"], keep="last").to_csv(cache / "basins.csv", index=False)
-    run_gridmet(P, geo, cache, batch, workers, dry=False)
+    run_gridmet(cfg, P, geo, cache, batch, workers, dry=False)
     if not n_calls:
         return
     (cache / "daily").mkdir(parents=True, exist_ok=True)

@@ -12,7 +12,7 @@ from pathlib import Path
 import pandas as pd 
 import numpy as np 
 import geopandas as gpd
-from firepeaks.sites import EQUAL_AREA, geom_hash 
+from firepeaks.inputs.common import EQUAL_AREA
 import io 
 import zipfile
 import requests 

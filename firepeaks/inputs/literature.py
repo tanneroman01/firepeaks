@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import geopandas as gpd
-from firepeaks.sites import EQUAL_AREA, geom_hash
+from firepeaks.inputs.common import EQUAL_AREA, geom_hash
 
 LIT = Path(__file__).resolve().parents[3] / "lab" / "experiments" / "literature-sites" / "results"
 LEAD_DAYS = 14

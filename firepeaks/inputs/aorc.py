@@ -216,12 +216,13 @@ def read_cells(folder: Path) -> pd.DataFrame:
 
 def run(cfg: dict, P: dict, dry: bool = False, b=None, need=None) -> None:
     """b / need: basins (gage_id, geometry) and gage -> years to pull instead of the study set's (literature step)"""
-    from firepeaks.inputs.snow import basins, years_needed
+    from firepeaks.inputs.common import screened_basins
+    from firepeaks.inputs.snow import years_needed
     a = cfg["inputs"]["aorc"]
     store = Path(P["aorc_cells"])
     if b is None:
-        need = years_needed(P)
-        b = basins(P, need)
+        need = years_needed(cfg, P)
+        b = screened_basins(P, need)
     last = pd.Timestamp.now().year - 1 if a.get("last_year") is None else int(a["last_year"])
     reg = {g: register(g, geom, b.crs, store, write=not dry) for g, geom in zip(b.gage_id, b.geometry)}
     cells = {f: c for f, c in reg.values()}

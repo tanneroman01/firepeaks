@@ -64,20 +64,6 @@ def coord_key(lat, lon, ndigits: int = COORD_DIGITS) -> str:
     """the lat/lon str used to match a precip column to its weight, round both sides to same # such that eg 40.1 and 40.00001 match"""
     return f"{round(float(lat), ndigits):.{ndigits}f},{round(float(lon), ndigits):.{ndigits}f}"
 
-def read_raw_precip(path, date_col: str = "Date", ndigits: int = COORD_DIGITS) -> pd.DataFrame: 
-    """read a *_raw_precip.csv into a wide frame, Datetimeindex, one column per cell with the column 
-     names rewritten by coord key """
-    df = pd.read_csv(path)
-    df[date_col] = pd.to_datetime(df[date_col])
-    df = df.set_index(date_col)
-    keys = []
-    for c in df.columns: 
-        lat, lon = str(c).split(",")
-        keys.append(coord_key(lat, lon, ndigits))
-    if len(set(keys)) != len(keys): 
-        raise ValueError(f"{path}: two cell columns collapse tp the same key at {ndigits} decimals!")
-    df.columns = keys
-    return df 
 
 def clean_precip(precip: pd.DataFrame, lo: float = 0.0, hi: float = PRECIP_MAX_MM, 
                  fill: float = 0.0) -> pd.DataFrame: 
@@ -87,32 +73,6 @@ def clean_precip(precip: pd.DataFrame, lo: float = 0.0, hi: float = PRECIP_MAX_M
     if n_bad:
         print(f"{n_bad} values outside of [{lo}, {hi}] replaced with {fill}")
     return precip.mask(bad, fill)
-
-
-def read_cell_weights(path, lat: str = "POINT_Y", lon: str = "POINT_X", ndigits: int = COORD_DIGITS) -> pd.DataFrame: 
-    """read a *points_info.csv and index it by coord_key, keep every column so they can be used for weighting and subsetting"""
-    pts = pd.read_csv(path)
-    pts.index = [coord_key(a, b, ndigits) for a, b in zip(pts[lat], pts[lon])]
-    if pts.index.duplicated().any(): 
-        raise ValueError(f"{path}: duplicated cell coordinates")
-    return pts 
- 
-
-
-def align_weights(precip: pd.DataFrame, points: pd.DataFrame, weight: str = "weight", strict: bool = True) -> pd.Series: 
-    """The weight for each precip column, raise if cell with no weight exists unless strict = False"""
-    w = points[weight].reindex(precip.columns)
-    missing = w.index[w.isna()].to_list()
-    if missing: 
-        msg = f"{len(missing)} columns out of {len(w)} have no weight"
-        if strict: 
-            raise KeyError(msg)
-        print("oops:" + msg)
-    return w 
-
-def select_cells(points: pd.DataFrame, col: str = "BHmodhighP", min_value: float = 50.0) -> list[str]: 
-    """cells to keep for a burned-only summary if desired, e.g cells > 50% mod/high severity"""
-    return points.index[points[col] >= min_value].to_list()
 
 def max_cells(weights: pd.Series, min_frac: float = MAX_MIN_FRAC) -> pd.Index:
     """cells allowed to set the watershed MAXIMUM: at least min_frac inside the basin. A basin with none (smaller than
@@ -165,21 +125,6 @@ def footprint_mean(precip: pd.DataFrame, weights: pd.Series, fp: pd.Series) -> p
     return p.mul(w, axis=1).sum(axis=1) / have
 
 
-def summarize_files(raw_file, points_file, out_file = None, burned_col: str | None = None,
-                    burned_min: float = 50.0, fill: float = 0.0) -> pd.DataFrame:
-    """The whole looop for one watershed, read, clean, weight, summarize, and optionally write (Casey's wide-CSV
-    format). burned_col: summarize only the cells with burned_col >= burned_min"""
-    precip = clean_precip(read_raw_precip(raw_file), fill = fill)
-    points = read_cell_weights(points_file)
-    weights = align_weights(precip, points)
-    if burned_col:
-        weights = weights[select_cells(points, burned_col, burned_min)]
-    out = summarize(precip, weights)
-    if out_file is not None:
-        out.to_parquet(out_file)
-    return out
-
-
 def read_hourly(s03: Path, gage: str, start=None, end=None) -> pd.DataFrame:
     """a gage's 03_precip summaries ({s03}/<gage>/<year>.parquet), stamp time, naive UTC; [start, end] optional"""
     files = sorted((Path(s03) / str(gage)).glob("*.parquet"))
@@ -202,16 +147,3 @@ def basin_hourly(folder: Path, years=None, wet_mm: float = WET_MM, min_frac: flo
     parts = [summarize(clean_precip(aorc.read_precip(folder, f"{y}-01-01", f"{y}-12-31 23:00"), fill=np.nan), w,
                        wet_mm, min_frac) for y in ys]
     return pd.concat(parts) if parts else pd.DataFrame(columns=["Max", "Mean", "WetAvg", "WetFrac"])
-
-
-
-# a different approach to summarize_files that uses chucking (yet to check if this improves memory usage but should)
-
-
-
-
-
-# next issues to keep in mind: 
-# AORC times are UTC, these are time zone unawater, NWIS IV come back in local time, make sure to convert before any pairing 
-# 
-    

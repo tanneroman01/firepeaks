@@ -50,7 +50,7 @@ def image():
 def soil_stats(basin_4326_geojson: dict) -> dict:
     """one basin (GeoJSON geometry in EPSG:4326); needs ee.Initialize()"""
     import ee
-    from firepeaks.config import get
+    from firepeaks.ee_utils import get
     img, proj = image()
     geom = ee.Geometry(basin_4326_geojson)
     r = get(img.reduceRegion(ee.Reducer.mean(), geom, crs=proj, maxPixels=1e10, tileScale=4))

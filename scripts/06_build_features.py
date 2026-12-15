@@ -25,7 +25,8 @@ import sys
 
 import pandas as pd
 
-from firepeaks.config import ee_init, load
+from firepeaks.config import load
+from firepeaks.ee_utils import ee_init
 from firepeaks.feature_builders import burn, catchment, climate, season, veg
 from firepeaks.feature_builders import storm_snow as ss
 from firepeaks.inputs import statics
@@ -41,12 +42,10 @@ m = pd.read_parquet(P["s05"] / "metrics.parquet")
 ev = m[m.flag.isin(["", "aorc_gap"])].copy()
 print(f"06: {len(m)} events in 05, {len(ev)} with a usable burst "
       f"({len(m) - len(ev)} excluded: {m.flag[~m.flag.isin(['', 'aorc_gap'])].value_counts().to_dict()})")
-if cfg["snow"].get("rule") == "no_snow":                     # no rain on snow in the model table (user, 2026-12-14)
-    gate = ss.snow_gate(ev, cfg["snow"]["exclude_frac"], cfg["snow"]["exclude_swe_mm"])
-    print(f"   snow rule before the storm: {int((gate != '').sum())} removed {gate[gate != ''].value_counts().to_dict()}")
-    ev = ev[gate.eq("")].copy()
-if "phase" in ev:                                             # recovering peaks are excluded in 02; belt and braces
-    ev = ev[ev.phase.ne("recovering")].copy()
+# no rain on snow in the model table (user, 2026-12-14)
+gate = ss.snow_gate(ev, cfg["snow"]["exclude_frac"], cfg["snow"]["exclude_swe_mm"])
+print(f"   snow rule before the storm: {int((gate != '').sum())} removed {gate[gate != ''].value_counts().to_dict()}")
+ev = ev[gate.eq("") & ev.phase.ne("recovering")].copy()     # recovering peaks are excluded in 02; belt and braces
 ev["fire_id"] = ev.fire_id.fillna("").astype(str)
 
 poly = all_polygons(P).drop_duplicates("gage_id", keep="last").set_index("gage_id")
@@ -89,8 +88,8 @@ if pairs is not None:
         ev = ev.merge(t, on="event_id", how="left")
 if "--no-veg" not in sys.argv:
     ee_init()
-    burned = ev[ev.fire_id.ne("")] if "phase" in ev else ev          # no fire, no recovery to measure
-    ev = ev.merge(veg.build(burned, P), on="event_id", how="left")
+    burned = ev[ev.fire_id.ne("")]                                    # no fire, no recovery to measure
+    ev = ev.merge(veg.build(burned, P, cfg["fires"]["mask_min_percent"]), on="event_id", how="left")
 
 # target
 ev["Q_cms"] = ev.peak_cfs * CFS_TO_CMS

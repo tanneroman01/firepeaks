@@ -1,9 +1,11 @@
 """boiler plate functions used in inputs/ """
 from __future__ import annotations 
+import hashlib
 from pathlib import Path
 import numpy as np 
 import geopandas as gpd 
 import pandas as pd 
+from shapely import set_precision
 
 EQUAL_AREA = 5070 
 
@@ -14,19 +16,6 @@ def normalize_gage_id(g) -> str | None:
     s = str(g).strip().split(".")[0] # converts to string and splits, then indexes to the first item (removing decimals)
     return s.zfill(8) if len(s) < 8 else s
 
-def study_basins(P: dict[str, Path]) -> gpd.GeoDataFrame: 
-    """polygons of every site in paths.sites from paths.basins, EPSG 5070, one row per gage_id"""
-    sites = pd.read_csv(P["sites"], dtype= str)
-    b = gpd.read_file(P["basins"])
-    b["gage_id"] = b["GAGE_ID"].map(normalize_gage_id)
-    b = b[b.gage_id.isin(sites.gage_id)].to_crs(EQUAL_AREA)
-    b["geometry"] = b.geometry.make_valid()
-    b = b.dissolve("gage_id").reset_index()["gage_id", "geometry"]
-    missing = set(sites.gage_id) - set(b.gage_id)
-    if missing: 
-        print(f"{len(missing)} gaged sites dont have a polygon, uh oh!")
-    return b 
-
 
 def exists(*files, overwrite: bool = False) -> bool: 
     """True when every file exists and overwrite is off, the caller skips its step if True"""
@@ -34,6 +23,23 @@ def exists(*files, overwrite: bool = False) -> bool:
         return True
     return False 
 
+def geom_hash(geom_4326, precision: float = 1e-6) -> str: 
+    """stable hash of the polygon. Key every downstream cache on this, so that a re-delineated bsin 
+    keeps its id"""
+    return hashlib.sha1(set_precision(geom_4326, precision).normalize().wkb).hexdigest()[:12]
+
+
+
+def screened_basins(P: dict, gages=None) -> gpd.GeoDataFrame:
+    """the vetted polygons of the given gages (geometry step), EPSG:4326, with geom_hash and area: the same polygons
+    and hash the study_set step writes to {s01}, so this step does not depend on study_set having run"""
+    b = gpd.read_file(Path(P["flow_screen"]) / "basins_checked.gpkg")
+    if gages is not None:
+        b = b[b.site_no.isin(set(gages))]
+    b = b.rename(columns={"site_no": "gage_id"})[["gage_id", "geometry"]].to_crs(4326).reset_index(drop=True)
+    b["geom_hash"] = b.geometry.map(geom_hash)
+    b["area_km2"] = b.to_crs(EQUAL_AREA).area / 1e6
+    return b
 
 
 def all_polygons(P: dict) -> gpd.GeoDataFrame:
@@ -41,8 +47,8 @@ def all_polygons(P: dict) -> gpd.GeoDataFrame:
     tc / study_set steps use them) + the literature polygons. gage_id, geom_hash, source ('gaged' | 'literature'),
     outlet_lon, outlet_lat (NWIS gage location; the literature site's reported location), geometry (EPSG:4326).
     The literature step's stored geom_hash is kept (it is the literature id)."""
-    from firepeaks.inputs.snow import basins, years_needed
-    b = basins(P, years_needed(P))[["gage_id", "geom_hash", "geometry"]].assign(source="gaged")
+    from firepeaks.inputs.snow import ready_gages
+    b = screened_basins(P, ready_gages(P))[["gage_id", "geom_hash", "geometry"]].assign(source="gaged")
     site = pd.read_csv(Path(P["flow_screen"]) / "nwis_site_info.csv", dtype={"site_no": str}).set_index("site_no")
     b["outlet_lon"] = b.gage_id.map(site.dec_long_va)
     b["outlet_lat"] = b.gage_id.map(site.dec_lat_va)

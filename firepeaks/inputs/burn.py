@@ -32,11 +32,6 @@ import pandas as pd
 EQUAL_AREA = 5070
 PX_M2 = 900.0
 THRESH = {"dnbr": (0.037, 0.188, 0.430), "rdnbr": (0.090, 0.336, 0.722), "rbr": (0.032, 0.135, 0.304)}
-SENSORS = {"LANDSAT/LT05/C02/T1_L2": ("SR_B4", "SR_B5", "SR_B7"),
-           "LANDSAT/LE07/C02/T1_L2": ("SR_B4", "SR_B5", "SR_B7"),
-           "LANDSAT/LC08/C02/T1_L2": ("SR_B5", "SR_B6", "SR_B7"),
-           "LANDSAT/LC09/C02/T1_L2": ("SR_B5", "SR_B6", "SR_B7")}
-QA_BAD = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 7)   # fill, cloud, shadow, snow, water
 MTBS = "USFS/GTAC/MTBS/annual_burn_severity_mosaics/v1"
 FIRMS_CONF = 30
 FIRMS_DAYS = 150
@@ -44,20 +39,15 @@ SIMPLIFY_M = 15.0
 
 
 # ------------------------------------------------------------------------------------------------ pairs
-def pairs(P: dict) -> pd.DataFrame:
+def pairs(P: dict, min_pct: float) -> pd.DataFrame:
     """gage_id, fire_id, ig_date, geom_hash, region (EPSG:5070 basin x perimeter), basin_km2, burned_km2.
     Which fires: with config events.scope whole_record, EVERY fire >= fires.mask_min_percent at a study gage, because
     any of them can be the fire a post-fire event follows (events.attribute; fires the repeat-fire rule
     flagged included); with post_fire, the searched pairs only"""
-    from firepeaks.config import load
     from firepeaks.inputs.common import all_polygons
-    cfg = load()[0]
     b = all_polygons(P).to_crs(EQUAL_AREA).drop_duplicates("gage_id", keep="last").set_index("gage_id")
     f = pd.read_parquet(Path(P["s01"]) / "fires.parquet")
-    if cfg.get("events", {}).get("scope") == "whole_record":
-        f = f[f.burned_pct >= cfg["fires"]["mask_min_percent"]][["gage_id", "fire_id", "ig_date"]]
-    else:
-        f = f[f.searched][["gage_id", "fire_id", "ig_date"]]
+    f = f[f.burned_pct >= min_pct][["gage_id", "fire_id", "ig_date"]]
     lit = Path(P["literature"]) / "peaks.csv"
     if lit.exists():
         lp = pd.read_csv(lit)[["gage_id", "fire_id", "ig_date"]].dropna().drop_duplicates(["gage_id", "fire_id"])
@@ -84,27 +74,14 @@ def pairs(P: dict) -> pd.DataFrame:
 
 # ------------------------------------------------------------------------------------------------ Earth Engine
 def landsat(geom, start: str, end: str):
-    import ee
-
-    def prep(bands):
-        def f(img):
-            sr = img.select(list(bands), ["nir", "sw1", "sw2"]).multiply(0.0000275).add(-0.2)
-            ok = img.select("QA_PIXEL").bitwiseAnd(QA_BAD).eq(0)
-            return sr.normalizedDifference(["nir", "sw2"]).rename("nbr").toFloat().updateMask(ok)
-        return f
-
-    out = None
-    for c, b in SENSORS.items():
-        col = ee.ImageCollection(c).filterBounds(geom).filterDate(start, end).map(prep(b))
-        out = col if out is None else out.merge(col)
-    return out
+    from firepeaks.ee_utils import LANDSAT_NBR, QA_BAD, landsat_index
+    return landsat_index(geom, start, end, LANDSAT_NBR, QA_BAD, "nbr")
 
 
 def comp(col):
     """median, or a fully masked image when the window has no clear scene (merged in: see ../CLAUDE.md EE notes)"""
-    import ee
-    empty = ee.Image.constant(0).rename("nbr").toFloat().updateMask(0)
-    return col.merge(ee.ImageCollection([empty])).median()
+    from firepeaks.ee_utils import median_or_empty
+    return median_or_empty(col, "nbr")
 
 
 def windows(ig: pd.Timestamp) -> tuple[int, int]:
@@ -115,7 +92,7 @@ def windows(ig: pd.Timestamp) -> tuple[int, int]:
 
 def sev_stats(geom, pre, post) -> dict:
     import ee
-    from firepeaks.config import get
+    from firepeaks.ee_utils import get
     nb = pre.select("nbr")
     dn = nb.subtract(post.select("nbr"))
     idx = {"dnbr": dn, "rdnbr": dn.divide(nb.abs().max(0.001).sqrt()), "rbr": dn.divide(nb.add(1.001))}
@@ -129,7 +106,7 @@ def sev_stats(geom, pre, post) -> dict:
 
 def burn_date(geom, ig: pd.Timestamp) -> dict:
     import ee
-    from firepeaks.config import get
+    from firepeaks.ee_utils import get
     t0 = ee.Date(ig.strftime("%Y-%m-%d"))
 
     def first(img):
@@ -144,7 +121,7 @@ def burn_date(geom, ig: pd.Timestamp) -> dict:
 
 def mtbs_counts(geom, year: int) -> dict | None:
     import ee
-    from firepeaks.config import get
+    from firepeaks.ee_utils import get
     col = ee.ImageCollection(MTBS).filter(ee.Filter.eq("system:index", f"mtbs_CONUS_{year}"))
     if not get(col.size()):
         return None                                        # year not (yet) in the MTBS mosaics
@@ -173,10 +150,10 @@ def pair_burn(r) -> dict:
 
 # ------------------------------------------------------------------------------------------------ step
 def run(cfg: dict, P: dict, dry: bool = False) -> None:
-    from firepeaks.config import ee_init
+    from firepeaks.ee_utils import ee_init
     c = cfg["inputs"].get("burn", {})
     cache = Path(P["burn"])
-    f = pairs(P)
+    f = pairs(P, cfg["fires"]["mask_min_percent"])
     f = f[f.burned_km2 > 0]
     key = lambda r: cache / f"{r.geom_hash}_{r.fire_id}.json"
     todo = [r for r in f.itertuples() if c.get("overwrite") or not key(r).exists()]

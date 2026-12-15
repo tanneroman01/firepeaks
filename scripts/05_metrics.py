@@ -80,18 +80,14 @@ for g, ge in use.groupby("gage_id"):
 
 met = pd.DataFrame(rows)
 out = win.merge(met, on="event_id", how="left")
-keep = [c for c in ("snow_class", "ros_suspect", "snow_frac", "ac24", "days_since_fire", "q_thr",
-                    # whole-record scope (firepeaks/events.py): the fire each event follows
+keep = [c for c in ("snow_frac", "days_since_fire", "q_thr",
+                    # the fire each event follows (firepeaks/events.py)
                     "phase", "ig_date", "fire_burned_pct", "fire_excluded", "n_fires_window", "kept_fire_id",
                     "fire_history_known", "regulated", "last_fire_id", "days_since_last_fire", "n_fires_recovery",
                     "swe_max_mm") if c in peaks]
 out = out.join(peaks[keep], on="event_id")
-if "rain_frac" in out:
-    out["ros_event"] = (out.snow_pre_frac >= cfg["snow"]["frac_min"]) & (out.rain_frac >= SS["ros_rain_min"])
 out.to_parquet(P["s05"] / "metrics.parquet")
 ok = out.StormTotalPrecip_mm.notna() if "StormTotalPrecip_mm" in out else pd.Series(False, index=out.index)
 print(f"\n05_metrics: {len(out)} events, {ok.sum()} with storm metrics; "
       f"median depth {out.StormTotalPrecip_mm.median():.1f} mm, MI60 {out.StormPeakInt_mmh.median():.1f} mm/h, "
-      f"footprint {out.StormFootprintFrac.median():.2f}"
-      + (f"; ros_suspect {int(out.ros_suspect.sum())}, ros_event {int(out.ros_event.sum())}" if "ros_event" in out
-         else ""))
+      f"footprint {out.StormFootprintFrac.median():.2f}")

@@ -1,9 +1,7 @@
 paths:
   # inputs
-  sites: cache/sites.csv                                   # the original 162 GAGES-II sites (000_sites.py only)
-  basins: ../GIS_geometries/Basins/gagesii_basins.gpkg     # GAGES-II polygons (000_sites.py only)
+  polygons_gagesii: config/polygons_gagesii.gpkg   # GAGES-II polygons for the geometry step's polygon_gagesii corrections
   mtbs: cache/mtbs_perims/mtbs_perims_DD.shp
-  event_table: cache/Full_Attribute_Tabel_992026.csv
   states: cache/usa_states/geoBoundaries-USA-ADM1_simplified.geojson
   nldi_out: cache/nldi_basins            # copy of Downloads/nldi_basins (2026-11-20, checksums identical; original kept)
   candidates: cache/candidates           # fires + pairs steps (nifc_perims, pairs, basins/wildfires_5pct); since the
@@ -27,18 +25,13 @@ paths:
   veg: cache/veg                         # feature_builders/veg (06): <geom_hash>_<fire_id>.json window values
   # pipeline outputs
   s01: outputs/01_sites                  # written by the study_set input step (NLDI polygons, screened pool)
-  s02: outputs/02_peaks
+  s02: outputs/02_peaks_whole_record
   s03: outputs/03_precip
-  s04: outputs/04_windows
-  s05: outputs/05_metrics
-  s06: outputs/final_event_table
+  s04: outputs/04_windows_whole_record
+  s05: outputs/05_metrics_whole_record
+  s06: outputs/final_event_table_whole_record
 
 events:                  # firepeaks/events.py; scripts 02 (02_peaks.py header) -> 06 (decided 2026-12-14)
-  scope: whole_record    # whole_record: every peak over each study gage's whole record, labelled pre / post / late by
-                         #   the fire it follows; models subset afterwards (post-fire only, all events, change target).
-                         #   post_fire: peaks only in each searched fire's post fire window
-  out_suffix: _whole_record   # appended to the s02, s04, s05, s06 folders when scope is whole_record (config.load),
-                         #   so that post-fire outputs already on disk are not overwritten.
   fire_record_start: "1984-01-01"   # MTBS starts 1984: "pre" peaks before this may follow an unrecorded fire
                          #   (fire_history_known False)
 
@@ -47,30 +40,18 @@ peaks:
   min_sep_h: 12
   trough_ratio: 0.75
   min_years: 5           # pre-fire IV years needed (flow screens AND 02_peaks; shorter than this = no threshold -> no events)
-  recovery_years: 3      # masked from pre-fire record
   record_start: "1980-01-01"
   nwis_match_days: 1
 
-filters:                 # post_fire_peaks.EventFilter (02_peaks); the snowmelt test itself is under `snow:`
-  ac24_min: 0.3          # daily melt cycle: lag-24 h autocorrelation of hourly flow over the 5 days before the peak
+filters:                 # peaks.EventFilter (02_peaks); the snow test itself is under `snow:`
   prom_min: 0.5          # minor crest: larger crest within 48 h and prominence / peak below this
 
 snow:                    # firepeaks/snow_cover.py: daily basin snow cover from {snow_cache} (input step `snow`)
-  frac_min: 0.10         # a peak is snowmelt if >= this share of the basin had snow in the lag_d days before it;
-                         #   also the per-year "has a melt season" cut (Canham et al. 2025, 10 % rule)
   lag_d: 7               # look-back from the peak's day (melt water still draining after the snow is gone)
   modis_band: n_snow     # n_snow = NDSI >= 0.10, n_snow40 = NDSI >= 0.40 
   daymet_band: n_snow    # n_snow = SWE >= 1 mm, n_snow10 = SWE >= 10 mm
   clear_min: 0.6         # a MODIS day is usable when >= this share of the basin's pixels are clear (not cloud/night)
   max_fill_d: 8          # carry the last usable MODIS value across cloudy days this long, then use Daymet
-  require_ac24: true     # rule melt_cycle only: snowmelt also needs ac24 >= filters.ac24_min (daily melt cycle). Snow-present peaks without
-                         #   one are kept and flagged ros_suspect (snow_class "rain_on_snow" / "snow_no_ac24"), so the
-                         #   model can be tested with and without them
-  rule: no_snow          # no_snow: rain on snow and snowmelt are outside the study's scope. A peak is
-                         #   excluded ("snow") if cover >= exclude_frac on any day, or Daymet SWE >= exclude_swe_mm, in
-                         #   the lag_d days up to the peak; 06 applies it again before the storm (cover over the 7 days
-                         #   before the storm, SWE the day before). No snow data -> "no_snow_data", excluded.
-                         #   melt_cycle: the earlier rule (only snow WITH a daily melt cycle excluded; rain on snow kept)
   exclude_frac: 0.05     # 5 %: above MODIS edge / cloud noise, still catches a real upper-basin pack (36 % of the
                          #   post-fire run's counted peaks; 10 % would be 30 %, 1 % 51 %)
   exclude_swe_mm: 1.0    # Daymet basin-mean SWE: a second, modelled source for thin or cloud-hidden snow
@@ -85,7 +66,6 @@ storm_snow:              # firepeaks/feature_builders/storm_snow.py: per-event s
   rain_t50_c: 1.0        # air temperature (deg C) at which half the precipitation falls as rain. ~1 C is the
                          #   Northern Hemisphere mean (Jennings et al. 2018, Nat. Commun.); higher in the dry interior West
   rain_ramp_c: 2.0       # all snow below t50 - ramp/2, all rain above t50 + ramp/2, linear between (0 to 2 C)
-  ros_rain_min: 0.5      # ros_event: snow_pre_frac (day before) >= snow.frac_min and rain_frac >= this
 
 precip:                  # 03_precip: hourly basin summaries per gage (firepeaks/precip.py summarize)
   wet_mm: 0.1            # a cell is wet in an hour at >= this (RREDI's tip): WetFrac / WetAvg
@@ -108,8 +88,6 @@ metrics:                 # 05_metrics (firepeaks/aggregate.py)
   antecedent_days: 6     # AntecedentPrecip_mm: footprint-mean rain over this many days before the burst (RREDI: 6)
   storm_snow: true       # add the storm_snow features (needs AORC tmp; snow cache)
 
-sites:
-  area_tolerance: 0.10
 
 fires:
   min_burned_pct: 5.0          # fires that get a post-fire search (the candidate pool is already >= 5%)
@@ -162,7 +140,7 @@ inputs:
     overwrite: false
 
   nhdplus_attrs:
-    seed_from: ../lab/cache/nhdplus_select_attrs   # copy files already downloaded there instead of fetching
+    seed_from: null            # optional folder of ScienceBase files already downloaded (copied instead of fetched)
     pause_s: 0.5
     overwrite: false           # true re-fetches every polygon's catchment weights
 

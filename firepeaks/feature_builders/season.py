@@ -15,14 +15,9 @@ import numpy as np
 import pandas as pd
 
 from firepeaks.inputs import climate as cache
-
+import firepeaks.time_util as timing 
 PPET_DAYS = 90
 
-
-def local_day(t_utc, lon) -> pd.Series:
-    """the burst's calendar day in local standard time (UTC offset round(lon / 15) h)"""
-    t = pd.to_datetime(t_utc, utc=True)
-    return (t + pd.to_timedelta(np.round(np.asarray(lon, float) / 15.0), unit="h")).dt.tz_localize(None).dt.normalize()
 
 
 def event_features(events: pd.DataFrame, P: dict, lon: pd.Series, geom_hash: pd.Series,
@@ -30,7 +25,7 @@ def event_features(events: pd.DataFrame, P: dict, lon: pd.Series, geom_hash: pd.
     """events (event_id, gage_id, burst_start UTC, ig_date) -> event_id, ev_sin, ev_cos, PPET_90, ppet_days.
     lon, geom_hash: by gage_id"""
     e = events[["event_id", "gage_id", "burst_start", "ig_date"]].reset_index(drop=True)
-    day = local_day(e.burst_start, e.gage_id.map(lon))
+    day = timing.local_day(e.burst_start, e.gage_id.map(lon))
     a = 2 * np.pi * day.dt.dayofyear / 365.25
     out = pd.DataFrame({"event_id": e.event_id, "ev_sin": np.sin(a), "ev_cos": np.cos(a),
                         "PPET_90": np.nan, "ppet_days": 0})

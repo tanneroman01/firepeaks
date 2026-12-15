@@ -22,6 +22,7 @@ from __future__ import annotations
 import gzip, io, json, os, time, urllib.parse, urllib.request
 from pathlib import Path
 import pandas as pd
+import firepeaks.time_util as timing
 
 OGC_URL = "https://api.waterdata.usgs.gov/ogcapi/v0/collections/continuous/items"
 SITE_URL = "https://waterservices.usgs.gov/nwis/site/"
@@ -30,11 +31,6 @@ UA = {"User-Agent": "firepeaks"}
 NODATA = -999999
 APPROVAL = {"Approved": "A", "Provisional": "P"}
 _pace = {"last": 0.0, "gap": 3.7}           # Water Data API: start of the previous request, seconds between starts
-
-
-def _utc(t) -> pd.Timestamp:
-    t = pd.Timestamp(t)
-    return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
 
 
 def _get(url: str, params: dict, retries: int = 3, timeout: int = 180) -> str | None:
@@ -196,21 +192,21 @@ def load_iv(gage: str, cache: Path, start=None, end=None, fetch: bool = False) -
     s = s[~s.index.duplicated()]
     s.index = s.index.tz_localize("UTC")
     if start is not None:
-        s = s.loc[_utc(start):]
+        s = s.loc[timing.utc(start):]
     if end is not None:
-        s = s.loc[:_utc(end)]
+        s = s.loc[:timing.utc(end)]
     return s.rename("q_cfs")
 
 
 def days_with_data(q: pd.Series, start, end) -> int:
     """number of calendar days (UTC) in [start, end] with any discharge value"""
-    start, end = _utc(start), _utc(end)
+    start, end = timing.utc(start), timing.utc(end)
     return int(q.loc[start:end].index.normalize().nunique()) if end > start else 0
 
 
 def coverage(q: pd.Series, start, end) -> float:
     """share of days in [start, end] with any discharge value"""
-    start, end = _utc(start), _utc(end)
+    start, end = timing.utc(start), timing.utc(end)
     n = (end - start) / pd.Timedelta(days=1)
     return days_with_data(q, start, end) / n if n > 0 else 0.0
 

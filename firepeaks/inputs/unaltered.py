@@ -12,12 +12,13 @@ one), for grouping in cross-validation. n_dams_all and n_major are recorded but 
 -> {flow_screen}/pairs_unaltered.csv"""
 
 from __future__ import annotations 
-import json, os, re, time, urllib.parse, urllib.request
+import json, os, re, urllib.parse, urllib.request
 from pathlib import Path
 import geopandas as gpd
 import pandas as pd
 from shapely.geometry import mapping, shape
-from firepeaks.sites import geom_hash      # one hash for every cache (set_precision + normalize)
+from firepeaks.inputs.common import screened_basins
+from firepeaks.ee_utils import get
 
 NID_URL = "https://nid.sec.usace.army.mil/api/nation/gpkg"
 NID_COLS = {"nidId": "nid_id", "name": "dam_name", "latitude": "lat", "longitude": "lon", "yearCompleted": "year_completed",
@@ -30,14 +31,6 @@ NLCD_LC = "projects/sat-io/open-datasets/USGS/ANNUAL_NLCD/LANDCOVER"
 CANAL_FAMILIES = (336, 428)          # CanalDitch, Pipeline
 EQUAL_AREA = 5070
 YEAR = pd.Timedelta(days=365.25)
-
-
-def basins(P: dict, sites) -> gpd.GeoDataFrame:
-    """the vetted polygons from the geometry step"""
-    b = gpd.read_file(P["flow_screen"] / "basins_checked.gpkg")
-    b = b[b.site_no.isin(set(sites))][["site_no", "geometry"]].to_crs(4326).reset_index(drop=True)
-    b["geom_hash"] = b.geometry.map(geom_hash)
-    return b
 
 
 def nested(b: gpd.GeoDataFrame, min_frac: float = 0.9) -> pd.Series:
@@ -91,7 +84,7 @@ def dams_in_basins(b: gpd.GeoDataFrame, dams: gpd.GeoDataFrame) -> pd.DataFrame:
 def _years(ic) -> dict[int, str]:
     """{year: system:index} from 4-digit years in the image ids (band/property names are not documented)"""
     out = {}
-    for idx in ic.aggregate_array("system:index").getInfo():
+    for idx in get(ic.aggregate_array("system:index")):
         m = re.findall(r"(?<!\d)(19[89]\d|20\d\d)(?!\d)", idx)
         if m:
             out[int(m[0])] = idx
@@ -103,7 +96,7 @@ def _years(ic) -> dict[int, str]:
 def nlcd(b: gpd.GeoDataFrame, years: pd.Series, cache: Path, batch: int = 20) -> pd.DataFrame:
     """land-cover shares per (geom_hash, year). years: per-row year aligned with b. Cached per year"""
     import ee
-    from firepeaks.config import ee_init
+    from firepeaks.ee_utils import ee_init
     ee_init()
     imp_ic, lc_ic = ee.ImageCollection(NLCD_IMP), ee.ImageCollection(NLCD_LC)
     imp_y, lc_y = _years(imp_ic), _years(lc_ic)
@@ -127,7 +120,7 @@ def nlcd(b: gpd.GeoDataFrame, years: pd.Series, cache: Path, batch: int = 20) ->
             for i in range(0, len(todo), batch):
                 fc = ee.FeatureCollection([ee.Feature(ee.Geometry(mapping(g)), {"geom_hash": h})
                                            for g, h in zip(simp.iloc[i:i + batch], todo.geom_hash.iloc[i:i + batch])])
-                res = img.reduceRegions(fc, ee.Reducer.mean(), scale=30, tileScale=4).getInfo()
+                res = get(img.reduceRegions(fc, ee.Reducer.mean(), scale=30, tileScale=4))
                 rows += [r["properties"] for r in res["features"]]
                 print(f"   NLCD {y}: {min(i + batch, len(todo))}/{len(todo)} basins", flush=True)
             new = pd.DataFrame(rows)
@@ -204,7 +197,7 @@ def run(cfg: dict, P: dict) -> pd.DataFrame:
     pairs = pd.read_csv(fs / "pairs_flow_catalog.csv", dtype={"site_no": str, "fire_id": str},
                         parse_dates=["fire_date", "begin_date", "end_date"])
     pairs = pairs[pairs.usable_catalog.astype(bool)].reset_index(drop=True)
-    b = basins(P, pairs.site_no)
+    b = screened_basins(P, pairs.site_no).rename(columns={"gage_id": "site_no"})
     missing = set(pairs.site_no) - set(b.site_no)
     if missing:
         print(f"   {len(missing)} sites have no basin polygon and fail: {sorted(missing)[:5]} ...")

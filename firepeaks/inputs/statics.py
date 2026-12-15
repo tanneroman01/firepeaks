@@ -46,7 +46,7 @@ def compute(part: str, g5, outlet5, g4326):
 
 
 def run(cfg: dict, P: dict, dry: bool = False, b: gpd.GeoDataFrame | None = None) -> None:
-    from firepeaks.config import ee_init
+    from firepeaks.ee_utils import ee_init
     from firepeaks.inputs.common import all_polygons, outlet_on_basin
     c = cfg["inputs"].get("statics", {})
     cache = Path(P["statics"])

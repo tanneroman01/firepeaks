@@ -1,12 +1,10 @@
 """take a hydrograph and identify peaks, working in the opposite direction of RREDI, then set a thresh from pre-fire flow """
 
+from bisect import bisect_left
+
 import numpy as np 
 import pandas as pd 
-from hashlib import sha1
-import pandas as pd
-from scipy.signal import find_peaks, argrelextrema
-from scipy.stats import pearson3 
-from bisect import bisect_left
+from scipy.signal import find_peaks
 
 # some config parameters (tunable)
 
@@ -18,19 +16,7 @@ MIN_YEARS = 5.0          # shorter pre-fire records get no threshold
 HOURS_PER_YEAR = 8766.0  # account for leap years! 
 SQKM_PER_SQMI = 2.58999
 
-def utc(t) -> pd.Timestamp: 
-    t = pd.Timestamp(t)
-    return t.tz_localize("UTC") if t.tz is None else t.tz_convert("UTC")
 
-# define the pre-fire period over which a flood frequency analysis is performed to select a q threshold to filter post-fire flows by
-def pre_fire_record(q: pd.Series, ig_date, prior_fires = (), recovery_years: int = 3) -> pd.Series: 
-    """Flow before 'Ig_date' with the post-fire period from previous fires in the same watershed masked out, such that 
-    previous fire's flood do not inflate the threshold"""
-    q = q.loc[:utc(ig_date)].copy() # index to everything up to ig date
-    for f in prior_fires: 
-        t0 = utc(f)
-        q.loc[t0:t0 + pd.DateOffset(years = recovery_years)] = np.nan # all flows 3 yrs after a previous fire are rewritten to nan
-    return q
 
 def record_years(q: pd.Series) -> float: 
     """record length of the whole pre_fire period sampled in yrs, not calendar gaps so that the masked periods dont count"""
@@ -92,17 +78,3 @@ def pot_threshold(qpre: pd.Series, rate: float = POT_RATE, min_sep_h = MIN_SEP_H
         hi = min(lo + 1, len(x))
         val = float(np.interp(m, [lo, hi], [x[lo-1], x[hi -1]]))
     return dict(q_thr = val, rate = rate, record_years = y, short_record = y < min_years) # populates short record boolean if short
-
-
-
-#Superceded, need a replacement, this is exluding a massive portion of the summer months and dropping floods that are not snowmelt driven
-
-#def melt_season(q: pd.Series) -> dict: 
-#    """ 2 harmonic fit of daily mean log flow on DOY (pre-fire record), returns melt_doys = the run of days where 
-#    around the fitted maximum where the fit is in the top half of its range (the second harmonic can raise monsoon so we try and avoid that)"""
-#    d = q.dropna().resample("1D").mean().dropna()
-#    if len(d) < 365:                    # the record is less than 1 yr, nothing to fit 
-#        return dict(h_r2 = np.nan, h_peak_hoy = np.nan, melt_doys = set())   # get the empty dict 
-#    y = np.log(d.clip(lower = max))
-
-

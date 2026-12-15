@@ -32,21 +32,14 @@ Storm times are UTC, naive or tz-aware; storm_start / storm_end are the hour-end
 hours (AORC convention; see lab memory "AORC hour-ending"). Settings: config/default.yaml `storm_snow:`.
 """
 from __future__ import annotations
-from functools import lru_cache
-from pathlib import Path
 import numpy as np
 import pandas as pd
 from firepeaks.snow_cover import SnowCover
-from firepeaks.inputs import aorc
+from firepeaks.time_util import naive as _naive
 from firepeaks.precip import WET_MM, footprint
 
 H = pd.Timedelta(hours=1)
 D = pd.Timedelta(days=1)
-
-
-def _naive(t) -> pd.Timestamp:
-    t = pd.Timestamp(t)
-    return t.tz_convert(None) if t.tzinfo else t
 
 
 # ---------------------------------------------------------------------------------------------- snowpack before
@@ -89,21 +82,6 @@ def snow_gate(m: pd.DataFrame, exclude_frac: float, exclude_swe_mm: float) -> pd
 
 
 # ---------------------------------------------------------------------------------------------- rain / snow split
-@lru_cache(maxsize=16)
-def _year(folder: str, var: str, year: int) -> pd.DataFrame:
-    """one cached year of one AORC variable for a basin, float32 (mm or deg C)"""
-    p = aorc._file(Path(folder), var, year)
-    if not p.exists():
-        raise FileNotFoundError(f"{p} not pulled yet (input step aorc, vars {var})")
-    raw = pd.read_parquet(p)
-    v = raw.where(raw != aorc.FILL).astype("float32") * np.float32(aorc.SCALE)
-    return v - np.float32(273.15) if var == "tmp" else v
-
-
-def _read(folder: Path, var: str, start, end) -> pd.DataFrame:
-    return pd.concat([_year(str(folder), var, y).loc[start:end] for y in range(start.year, end.year + 1)])
-
-
 def rain_share(t_c, t50_c: float = 1.0, ramp_c: float = 2.0):
     """share of precipitation falling as rain at air temperature t_c (deg C)"""
     return np.clip((np.asarray(t_c, dtype=float) - (t50_c - ramp_c / 2)) / ramp_c, 0.0, 1.0)
@@ -135,37 +113,4 @@ def phase_from_arrays(p: pd.DataFrame, t_end: pd.DataFrame, w: pd.Series, t50_c:
                rain_frac=rain / tot if tot > 0 else np.nan,
                rain_area_frac=float(w[wet & (rain_c >= 0.5 * tot_c)].sum() / w[wet].sum()) if wet.any() else np.nan,
                t_storm_c=float((p * th * w).sum().sum() / (p * w).sum().sum()) if tot > 0 else np.nan)
-    return out
-
-
-def storm_phase(folder: Path, storm_start, storm_end, t50_c: float = 1.0, ramp_c: float = 2.0) -> dict:
-    s, e = _naive(storm_start), _naive(storm_end)
-    w = aorc.read_cells(folder).frac
-    p = _read(folder, "apcp", s, e)
-    t = _read(folder, "tmp", s - H, e)
-    return phase_from_arrays(p, t, w, t50_c, ramp_c)
-
-
-# ---------------------------------------------------------------------------------------------- per event table
-def event_snow_features(events: pd.DataFrame, cfg: dict, P: dict, snow: SnowCover | None = None,
-                        phase: bool = True) -> pd.DataFrame:
-    """one row per event (same index): the columns above. events needs gage_id, storm_start, storm_end.
-    phase=False skips the AORC part (e.g. before the temperature pull)"""
-    c = cfg["storm_snow"]
-    snow = snow or SnowCover(cfg, P)
-    rows, missing = [], set()
-    for ev in events.itertuples():
-        r = pre_storm_snow(snow, ev.gage_id, ev.storm_start, ev.storm_end, c["pre_lag_d"])
-        if phase:
-            try:
-                r.update(storm_phase(aorc.folder_for(ev.gage_id, P["aorc_cells"]), ev.storm_start, ev.storm_end,
-                                     c["rain_t50_c"], c["rain_ramp_c"]))
-            except (KeyError, FileNotFoundError) as ex:
-                missing.add(f"{ev.gage_id}: {str(ex)[:80]}")
-        rows.append(r)
-    out = pd.DataFrame(rows, index=events.index)
-    if "rain_frac" in out:
-        out["ros_event"] = (out.snow_pre_frac >= snow.frac_min) & (out.rain_frac >= c["ros_rain_min"])
-    if missing:
-        print(f"   storm_snow: no AORC phase for {len(missing)} gages, e.g. {sorted(missing)[:3]}")
     return out

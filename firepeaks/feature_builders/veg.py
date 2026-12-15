@@ -24,20 +24,17 @@ Region: basin x the fire's perimeter (inputs/burn.pairs). Event time e = the bur
 from __future__ import annotations
 
 import json
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from firepeaks.ee_utils import LANDSAT_NDVI, QA_BAD, get, landsat_index, median_or_empty
 
 NEAR_DAYS, WIDE_DAYS, FLOOR_DAYS, N_BASE = 90, 180, 15, 5
 MIN_BASE = 0.1
 LAI_COL = "MODIS/061/MCD15A3H"
 LAI_QC_BAD = (1 << 0) | (1 << 2) | (1 << 3) | (1 << 4)
-LANDSAT_NDVI = {"LANDSAT/LT05/C02/T1_L2": ("SR_B4", "SR_B3"), "LANDSAT/LE07/C02/T1_L2": ("SR_B4", "SR_B3"),
-                "LANDSAT/LC08/C02/T1_L2": ("SR_B5", "SR_B4"), "LANDSAT/LC09/C02/T1_L2": ("SR_B5", "SR_B4")}
-QA_BAD = 0b10111111            # QA_PIXEL fill, dilated cloud, cirrus, cloud, shadow, snow, water
 SCALE = {"lai": 500, "ndvi": 30}
 CHUNK = {"lai": 80, "ndvi": 20}
 MIN_DNBR = 0.1
@@ -68,9 +65,7 @@ def wkey(sensor: str, w) -> str:
 
 
 def _median(col):
-    import ee
-    empty = ee.Image.constant(0).toFloat().rename("v").updateMask(0)
-    return col.merge(ee.ImageCollection([empty])).median()
+    return median_or_empty(col, "v")
 
 
 def _lai(geom, w):
@@ -84,19 +79,7 @@ def _lai(geom, w):
 
 
 def _ndvi_col(geom, s, e):
-    import ee
-
-    def prep(nir, red):
-        def f(img):
-            sr = img.select([nir, red], ["nir", "red"]).multiply(0.0000275).add(-0.2)
-            ok = img.select("QA_PIXEL").bitwiseAnd(QA_BAD).eq(0)
-            return sr.normalizedDifference(["nir", "red"]).rename("v").toFloat().updateMask(ok)
-        return f
-    out = None
-    for c, b in LANDSAT_NDVI.items():
-        col = ee.ImageCollection(c).filterBounds(geom).filterDate(_d(s), _d(e)).map(prep(*b))
-        out = col if out is None else out.merge(col)
-    return out
+    return landsat_index(geom, _d(s), _d(e), LANDSAT_NDVI, QA_BAD, "v")
 
 
 def _ndvi(geom, w):
@@ -104,19 +87,7 @@ def _ndvi(geom, w):
     near = _median(_ndvi_col(geom, s, e))
     return near.unmask(_median(_ndvi_col(geom, sw, e))) if sw < s else near
 
-
 IMG = {"lai": _lai, "ndvi": _ndvi}
-
-
-def _get(obj, tries: int = 6):
-    for k in range(tries):
-        try:
-            return obj.getInfo()
-        except Exception as ex:                                   # EE rate limits: back off
-            if k == tries - 1 or not any(t in str(ex) for t in ("concurrent", "Too many", "rate", "timed out")):
-                raise
-            time.sleep(5 * 2 ** k)
-
 
 def _reduce(geom, sensor: str, wins) -> dict:
     import ee
@@ -125,7 +96,7 @@ def _reduce(geom, sensor: str, wins) -> dict:
         part = wins[i:i + CHUNK[sensor]]
         names = ["w" + wkey(sensor, w) for w in part]
         img = ee.Image.cat([IMG[sensor](geom, w).rename(n) for w, n in zip(part, names)])
-        res = _get(img.reduceRegion(ee.Reducer.mean(), geom, scale=SCALE[sensor], bestEffort=True,
+        res = get(img.reduceRegion(ee.Reducer.mean(), geom, scale=SCALE[sensor], bestEffort=True,
                                     maxPixels=1e9, tileScale=4))
         out.update({n[1:]: res.get(n) for n in names})
     return out
@@ -135,7 +106,6 @@ def growing_seasons(ig: pd.Timestamp, ev: pd.Timestamp) -> list[int]:
     """Jun-Sep seasons wholly after ignition and ending before the event"""
     return [y for y in range(ig.year, ev.year + 1)
             if pd.Timestamp(y, 6, 1) > ig and pd.Timestamp(y, 9, 30) < ev - pd.Timedelta(days=1)]
-
 
 def _nbr_recovery(geom, ig: pd.Timestamp, evs: list[pd.Timestamp], need_gs: set[int]) -> dict:
     """{'near': {event day: rf}, 'gs': {year: rf}} over severe pixels"""
@@ -154,7 +124,7 @@ def _nbr_recovery(geom, ig: pd.Timestamp, evs: list[pd.Timestamp], need_gs: set[
 
     def rf(event_img):
         r = event_img.subtract(post).divide(dn).rename("rf").updateMask(severe)
-        return _get(r.reduceRegion(red, geom, scale=30, maxPixels=1e10, tileScale=4))
+        return get(r.reduceRegion(red, geom, scale=30, maxPixels=1e10, tileScale=4))
 
     out = {"near": {}, "gs": {}}
     for y in sorted(need_gs):
@@ -205,7 +175,7 @@ def _ratio(c: dict, flood: str, base: list[str]):
     return f / np.mean(b), f - np.mean(b), len(b)
 
 
-def build(events: pd.DataFrame, P: dict, workers: int = 4) -> pd.DataFrame:
+def build(events: pd.DataFrame, P: dict, min_pct: float, workers: int = 4) -> pd.DataFrame:
     """events (event_id, gage_id, fire_id, burst_start) -> event_id + COLS. Needs ee_init(); cache {veg}/"""
     from firepeaks.inputs import burn
     cache_dir = Path(P["veg"])
@@ -213,7 +183,7 @@ def build(events: pd.DataFrame, P: dict, workers: int = 4) -> pd.DataFrame:
     ev = events[["event_id", "gage_id", "fire_id", "burst_start"]].copy()
     ev["fire_id"] = ev.fire_id.astype(str)
     ev["e"] = pd.to_datetime(ev.burst_start, utc=True).dt.tz_localize(None).dt.normalize()
-    pr = burn.pairs(P).set_index(["gage_id", "fire_id"])
+    pr = burn.pairs(P, min_pct).set_index(["gage_id", "fire_id"])
     import geopandas as gpd
     groups = {}
     for (g, f), sub in ev.groupby(["gage_id", "fire_id"]):

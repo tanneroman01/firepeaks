@@ -30,27 +30,25 @@ from functools import lru_cache
 from pathlib import Path
 import numpy as np
 import pandas as pd
+from firepeaks.time_util import naive
 
-WY_START_MONTH = 10                     # water year starts Oct 1 (WY 2016 = 2015-10-01 .. 2016-09-30)
 
 
 class SnowCover:
     def __init__(self, cfg: dict, P: dict):
         c = cfg["snow"]
         self.cache = Path(P["snow_cache"])
-        self.frac_min = float(c["frac_min"])
         self.modis_band = c["modis_band"]
         self.daymet_band = c["daymet_band"]
         self.clear_min = float(c["clear_min"])
         self.max_fill_d = int(c["max_fill_d"])
         self.lag_d = int(c["lag_d"])
-        self.rule = c.get("rule", "melt_cycle")
-        self.exclude_frac = float(c.get("exclude_frac", self.frac_min))
-        self.exclude_swe_mm = float(c.get("exclude_swe_mm", np.inf))
+        self.exclude_frac = float(c["exclude_frac"])
+        self.exclude_swe_mm = float(c["exclude_swe_mm"])
         self.daily = lru_cache(maxsize=64)(self._daily)
 
     # cache access -------------------------------------------------------------------------------------------------
-    def geom_hash(self, gage: str) -> str:
+    def polygon_key(self, gage: str) -> str:
         """the gage's polygon key; the last registered one if the basin was re-delineated"""
         reg = self.cache / "basins.csv"
         if not reg.exists():
@@ -72,7 +70,7 @@ class SnowCover:
 
     # daily fraction -----------------------------------------------------------------------------------------------
     def _daily(self, gage: str) -> pd.DataFrame:
-        key = self.geom_hash(gage)
+        key = self.polygon_key(gage)
         m, dm = self._read("modis", key), self._read("daymet", key)
         have = [x for x in (m, dm) if len(x)]
         if not have:
@@ -101,38 +99,23 @@ class SnowCover:
         return self._swe(gage)
 
     def _swe_daily(self, gage: str) -> pd.Series:
-        dm = self._read("daymet", self.geom_hash(gage))
+        dm = self._read("daymet", self.polygon_key(gage))
         if dm.empty or "swe_sum" not in dm:
             return pd.Series(dtype=float, name="swe_mm")
         return (dm.swe_sum / dm.n_px.where(dm.n_px > 0)).rename("swe_mm")
-
-    # per water year -----------------------------------------------------------------------------------------------
-    def snow_years(self, gage: str) -> pd.DataFrame:
-        d = self.daily(gage).dropna(subset=["frac"])
-        wy = d.index.year + (d.index.month >= WY_START_MONTH)
-        rows = []
-        for y, s in d.groupby(wy):
-            on = (s.frac >= self.frac_min).to_numpy()
-            rows.append(dict(wy=y, peak_frac=float(s.frac.max()), snowy=bool(on.any()),
-                             onset=s.index[on].min() if on.any() else pd.NaT,
-                             snow_off=s.index[on].max() if on.any() else pd.NaT,
-                             modis_share=float((s.source == "modis").mean()), n_days=len(s)))
-        return pd.DataFrame(rows).set_index("wy") if rows else pd.DataFrame()
 
     # per peak -----------------------------------------------------------------------------------------------------
     def snow_before(self, gage: str, t, lag_d: int | None = None) -> tuple[float, str]:
         """max snow-covered fraction over [day(t) - lag_d, day(t)] and the source on the last day with data. t is
         naive UTC or tz-aware; the cache dates are calendar days (MODIS: local overpass, Daymet: daily)"""
-        t = pd.Timestamp(t)
-        t = (t.tz_convert(None) if t.tzinfo else t).normalize()
+        t = naive(t).normalize()
         w = self.daily(gage).loc[t - pd.Timedelta(days=self.lag_d if lag_d is None else lag_d):t].dropna(subset=["frac"])
         if w.empty:
             return np.nan, ""
         return float(w.frac.max()), w.source.iloc[-1]
 
     def swe_before(self, gage: str, t, lag_d: int | None = None) -> float:
-        t = pd.Timestamp(t)
-        t = (t.tz_convert(None) if t.tzinfo else t).normalize()
+        t = naive(t).normalize()
         try:
             w = self.swe(gage).loc[t - pd.Timedelta(days=self.lag_d if lag_d is None else lag_d):t].dropna()
         except (KeyError, FileNotFoundError):
@@ -145,7 +128,3 @@ class SnowCover:
         if (np.isfinite(frac) and frac >= self.exclude_frac) or (np.isfinite(swe) and swe >= self.exclude_swe_mm):
             return "snow"
         return ""
-
-    def snowmelt(self, gage: str, t, lag_d: int | None = None) -> bool | None:
-        f, _ = self.snow_before(gage, t, lag_d)
-        return None if np.isnan(f) else bool(f >= self.frac_min)

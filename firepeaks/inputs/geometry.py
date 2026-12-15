@@ -105,7 +105,7 @@ def run(cfg: dict, P: dict) -> tuple[gpd.GeoDataFrame, pd.DataFrame]:
     p0 = pd.read_csv(src / "fire_basin_pairs_5pct.csv", dtype={"site_no": str, "fire_id": str})
     nl = gpd.read_file(src / "basins_5pct.gpkg")[["site_no", "geometry"]]
     swap = sorted(s for s, a in act.items() if "polygon_gagesii" in a)
-    gi = gpd.read_file(P["basins"])
+    gi = gpd.read_file(P["polygons_gagesii"])
     gi["site_no"] = gi.GAGE_ID.map(normalize_gage_id)
     gi = gi[gi.site_no.isin(swap)].dissolve("site_no").reset_index()[["site_no", "geometry"]]
     if set(swap) - set(gi.site_no):
