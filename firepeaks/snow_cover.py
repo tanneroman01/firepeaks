@@ -17,6 +17,12 @@ SnowCover(cfg, P)
                       (max frac over the lag_d days up to and including the peak's day, source on the peak's day).
                       The lag allows for melt water still draining after the snow is gone.
   .snowmelt(gage, t)  True if snow_before >= frac_min; None if there is no snow data for the window.
+  .swe_before(gage, t, lag_d=None)
+                      max Daymet basin-mean SWE (mm) over the same window; NaN where Daymet has no data (after its
+                      last year)
+  .no_snow(frac, swe) the event snow rule (config snow.rule "no_snow", user 2026-12-14): "" when the basin was snow-free,
+                      "snow" when cover >= exclude_frac OR SWE >= exclude_swe_mm, "no_snow_data" when both are NaN.
+                      Either source alone decides when the other is missing (MODIS-only after Daymet's last year)
   .swe(gage)          daily basin-mean SWE (mm), Daymet only (swe_sum / n_px).
 """
 from __future__ import annotations
@@ -38,6 +44,9 @@ class SnowCover:
         self.clear_min = float(c["clear_min"])
         self.max_fill_d = int(c["max_fill_d"])
         self.lag_d = int(c["lag_d"])
+        self.rule = c.get("rule", "melt_cycle")
+        self.exclude_frac = float(c.get("exclude_frac", self.frac_min))
+        self.exclude_swe_mm = float(c.get("exclude_swe_mm", np.inf))
         self.daily = lru_cache(maxsize=64)(self._daily)
 
     # cache access -------------------------------------------------------------------------------------------------
@@ -120,6 +129,22 @@ class SnowCover:
         if w.empty:
             return np.nan, ""
         return float(w.frac.max()), w.source.iloc[-1]
+
+    def swe_before(self, gage: str, t, lag_d: int | None = None) -> float:
+        t = pd.Timestamp(t)
+        t = (t.tz_convert(None) if t.tzinfo else t).normalize()
+        try:
+            w = self.swe(gage).loc[t - pd.Timedelta(days=self.lag_d if lag_d is None else lag_d):t].dropna()
+        except (KeyError, FileNotFoundError):
+            return np.nan
+        return float(w.max()) if len(w) else np.nan
+
+    def no_snow(self, frac: float, swe: float) -> str:
+        if np.isnan(frac) and np.isnan(swe):
+            return "no_snow_data"
+        if (np.isfinite(frac) and frac >= self.exclude_frac) or (np.isfinite(swe) and swe >= self.exclude_swe_mm):
+            return "snow"
+        return ""
 
     def snowmelt(self, gage: str, t, lag_d: int | None = None) -> bool | None:
         f, _ = self.snow_before(gage, t, lag_d)

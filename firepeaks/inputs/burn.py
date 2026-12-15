@@ -1,16 +1,16 @@
 """input step `burn`: per (basin polygon, fire) burn severity from Landsat and the date the basin burned, from Earth
-Engine. Definitions and reasons: lab/experiments/feature-redefinitions/README.md; features in feature_builders/burn.py.
+Engine. 
 
-Pairs: every searched (gage, fire) of {s01}/fires.parquet (repeat-fire rule applied) + the literature (gage, fire)s.
+Pairs: every searched (gage, fire) of {s01}/fires.parquet (repeat-fires within +- repeat_fire_years 
+(in the default.yaml) are tested, smaller burn area is dropped) + the literature (gage, fire) combos.
 Region: basin polygon x the fire's perimeter (MTBS or NIFC: {candidates}/wildfires_5pct.gpkg, else the MTBS file).
 
-severity (Landsat 5/7/8/9 C2 L2, 30 m, clear pixels; EPSG:5070 30 m grid, so one pixel = 900 m2)
+severity (Landsat 5/7/8/9 C2 L2, 30 m, clear pixels; EPSG:5070 30 m grid)
     pre     median NBR of the two June-September seasons before ignition
-    init    median NBR of clear scenes ignition + 30 .. + 121 d, filled per pixel from `ext` where empty (initial
-            assessment: available weeks after a fire, as a prediction for a recent fire needs)
-    ext     median NBR of the first June-September season starting after ignition (extended assessment)
-    dNBR = pre - post;  RdNBR = dNBR / sqrt(|pre|) (pre floored at 0.001);  RBR = dNBR / (pre + 1.001)
-    class breakpoints: Parks, Dillon & Miller (2014), corrected Table A2 (Remote Sens. 6:12509), pooled over all plots,
+    init    median NBR of clear scenes ignition + 30 .. + 121 d, filled per pixel from `ext` where empty
+    ext     median NBR of the first June-September season starting after ignition 
+    dNBR = pre - post;  RdNBR = dNBR / sqrt(|pre|) (pre floored at 0.001, to not inflate the ratio);  RBR = dNBR / (pre + 1.001)
+    class breakpoints: Parks, Dillon & Miller (2014), pooled over all plots,
     no dNBR offset, CBI 0.1 / 1.25 / 2.25 -> unburned/low, low/moderate, moderate/high (values / 1000)
 burn date (FIRMS MODIS active fire, ~1 km, Nov 2000 on): each pixel's first detection (confidence >= FIRMS_CONF)
     between ignition - 2 d and ignition + FIRMS_DAYS, as days after ignition; 10th / 50th / 90th percentile over the
@@ -18,7 +18,7 @@ burn date (FIRMS MODIS active fire, ~1 km, Nov 2000 on): each pixel's first dete
 MTBS (variant, MTBS fires in the annual mosaics): pixel counts of thematic classes 1-6 in the region
 
 Cache: {burn}/<geom_hash>_<fire_id>.json, and {burn}/pairs.csv (gage_id, fire_id, geom_hash, ig_date). Resumes.
-Plan: python -m firepeaks.inputs.burn
+Run: python -m firepeaks.inputs.burn
 """
 from __future__ import annotations
 
@@ -45,11 +45,19 @@ SIMPLIFY_M = 15.0
 
 # ------------------------------------------------------------------------------------------------ pairs
 def pairs(P: dict) -> pd.DataFrame:
-    """gage_id, fire_id, ig_date, geom_hash, region (EPSG:5070 basin x perimeter), basin_km2, burned_km2"""
+    """gage_id, fire_id, ig_date, geom_hash, region (EPSG:5070 basin x perimeter), basin_km2, burned_km2.
+    Which fires: with config events.scope whole_record, EVERY fire >= fires.mask_min_percent at a study gage, because
+    any of them can be the fire a post-fire event follows (events.attribute; fires the repeat-fire rule
+    flagged included); with post_fire, the searched pairs only"""
+    from firepeaks.config import load
     from firepeaks.inputs.common import all_polygons
+    cfg = load()[0]
     b = all_polygons(P).to_crs(EQUAL_AREA).drop_duplicates("gage_id", keep="last").set_index("gage_id")
     f = pd.read_parquet(Path(P["s01"]) / "fires.parquet")
-    f = f[f.searched][["gage_id", "fire_id", "ig_date"]]
+    if cfg.get("events", {}).get("scope") == "whole_record":
+        f = f[f.burned_pct >= cfg["fires"]["mask_min_percent"]][["gage_id", "fire_id", "ig_date"]]
+    else:
+        f = f[f.searched][["gage_id", "fire_id", "ig_date"]]
     lit = Path(P["literature"]) / "peaks.csv"
     if lit.exists():
         lp = pd.read_csv(lit)[["gage_id", "fire_id", "ig_date"]].dropna().drop_duplicates(["gage_id", "fire_id"])
@@ -202,8 +210,12 @@ def load(P: dict) -> pd.DataFrame:
         if not f.exists():
             continue
         j = json.loads(f.read_text())
-        row = {k: j[k] for k in ("gage_id", "fire_id", "ig_date", "basin_km2", "burned_km2", "pre_y", "ext_y")}
-        row["geom_hash"] = r.geom_hash
+        row = {k: j[k] for k in ("ig_date", "basin_km2", "burned_km2", "pre_y", "ext_y")}
+        # Was: gage_id and fire_id read from the json. Now: from pairs.csv. Why (2026-12-14 run): the cache is keyed on
+        # geometry, so gages sharing a polygon (09183500 / 09183600) share one json that records only the gage that
+        # computed it first; the second gage's row came back under the first one's id, duplicating that (gage, fire)
+        # and multiplying its events 4,096-fold through the per-event merges in 06
+        row |= dict(gage_id=r.gage_id, fire_id=r.fire_id, geom_hash=r.geom_hash)
         for w in ("init", "ext"):
             row |= {f"{w}_{k}": v for k, v in (j.get(w) or {}).items()}
         row |= {f"firms_{k}": v for k, v in (j.get("firms") or {}).items()}

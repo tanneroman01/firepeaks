@@ -84,14 +84,15 @@ def year_image(year: int, t50: float, ramp: float):
 
 
 def years_needed(P: dict) -> dict[str, set[int]]:
-    """geom_hash -> years of daily gridMET its events need"""
+    """geom_hash -> years of daily gridMET its events need: every year the event search covers (inputs.snow.years_needed,
+    which follows config events.scope) plus the year before each, for the 90-day PPET_90 window"""
     from firepeaks.inputs.common import all_polygons
+    from firepeaks.inputs.snow import years_needed as gage_years
     h = all_polygons(P).drop_duplicates("gage_id", keep="last").set_index("gage_id").geom_hash
     out: dict[str, set[int]] = {}
-    f = pd.read_parquet(Path(P["s01"]) / "fires.parquet")
-    for g, ig, end in zip(f.gage_id[f.searched], f.ig_date[f.searched], f.search_end[f.searched]):
+    for g, ys in gage_years(P).items():
         if g in h:
-            out.setdefault(h[g], set()).update(range(pd.Timestamp(ig).year - 1, pd.Timestamp(end).year + 1))
+            out.setdefault(h[g], set()).update(set(ys) | {y - 1 for y in ys})
     lit = Path(P["literature"]) / "peaks.csv"
     if lit.exists():
         for g, d in pd.read_csv(lit)[["gage_id", "peak_date"]].itertuples(index=False):

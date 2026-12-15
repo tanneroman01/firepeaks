@@ -33,11 +33,20 @@ paths:
   s05: outputs/05_metrics
   s06: outputs/final_event_table
 
+events:                  # firepeaks/events.py; scripts 02 (02_peaks.py header) -> 06 (decided 2026-12-14)
+  scope: whole_record    # whole_record: every peak over each study gage's whole record, labelled pre / post / late by
+                         #   the fire it follows; models subset afterwards (post-fire only, all events, change target).
+                         #   post_fire: peaks only in each searched fire's post fire window
+  out_suffix: _whole_record   # appended to the s02, s04, s05, s06 folders when scope is whole_record (config.load),
+                         #   so that post-fire outputs already on disk are not overwritten.
+  fire_record_start: "1984-01-01"   # MTBS starts 1984: "pre" peaks before this may follow an unrecorded fire
+                         #   (fire_history_known False)
+
 peaks:
   pot_rate: 5            # threshold = flow independent peaks exceed 5x/yr
   min_sep_h: 12
   trough_ratio: 0.75
-  min_years: 5           # DECIDE: pre-fire IV years needed (flow screens AND 02_peaks; shorter = no threshold)
+  min_years: 5           # pre-fire IV years needed (flow screens AND 02_peaks; shorter than this = no threshold -> no events)
   recovery_years: 3      # masked from pre-fire record
   record_start: "1980-01-01"
   nwis_match_days: 1
@@ -50,20 +59,26 @@ snow:                    # firepeaks/snow_cover.py: daily basin snow cover from 
   frac_min: 0.10         # a peak is snowmelt if >= this share of the basin had snow in the lag_d days before it;
                          #   also the per-year "has a melt season" cut (Canham et al. 2025, 10 % rule)
   lag_d: 7               # look-back from the peak's day (melt water still draining after the snow is gone)
-  modis_band: n_snow     # n_snow = NDSI >= 0.10 (C6 default), n_snow40 = NDSI >= 0.40 (the C5 binary rule)
+  modis_band: n_snow     # n_snow = NDSI >= 0.10, n_snow40 = NDSI >= 0.40 
   daymet_band: n_snow    # n_snow = SWE >= 1 mm, n_snow10 = SWE >= 10 mm
   clear_min: 0.6         # a MODIS day is usable when >= this share of the basin's pixels are clear (not cloud/night)
   max_fill_d: 8          # carry the last usable MODIS value across cloudy days this long, then use Daymet
-  require_ac24: true     # snowmelt also needs ac24 >= filters.ac24_min (daily melt cycle). Snow-present peaks without
+  require_ac24: true     # rule melt_cycle only: snowmelt also needs ac24 >= filters.ac24_min (daily melt cycle). Snow-present peaks without
                          #   one are kept and flagged ros_suspect (snow_class "rain_on_snow" / "snow_no_ac24"), so the
-                         #   model can be tested with and without them (lab/experiments/snow-filter, 2026-11-30)
+                         #   model can be tested with and without them
+  rule: no_snow          # no_snow: rain on snow and snowmelt are outside the study's scope. A peak is
+                         #   excluded ("snow") if cover >= exclude_frac on any day, or Daymet SWE >= exclude_swe_mm, in
+                         #   the lag_d days up to the peak; 06 applies it again before the storm (cover over the 7 days
+                         #   before the storm, SWE the day before). No snow data -> "no_snow_data", excluded.
+                         #   melt_cycle: the earlier rule (only snow WITH a daily melt cycle excluded; rain on snow kept)
+  exclude_frac: 0.05     # 5 %: above MODIS edge / cloud noise, still catches a real upper-basin pack (36 % of the
+                         #   post-fire run's counted peaks; 10 % would be 30 %, 1 % 51 %)
+  exclude_swe_mm: 1.0    # Daymet basin-mean SWE: a second, modelled source for thin or cloud-hidden snow
 
-season:                  # firepeaks/feature_builders/season.py (PPET_90)
-  gap_days: 1            # window = the 90 days ending the day before the burst's local day (user, 2026-12-14; the lab's 8
-                         #   buffered uncertain event DATES, burst_start is now known to the hour). 0 would include the
+season:                  # firepeaks/feature_builders/season.py 
+  gap_days: 1            # window = the 90 days ending the day before the burst's local day ). 0 would include the
                          #   storm's own rain
   clip_at_ignition: false # basin wetness does not reset at ignition, and pre-fire events have no ignition to clip at
-                         #   (user, 2026-12-14; the lab clipped)
 
 storm_snow:              # firepeaks/feature_builders/storm_snow.py: per-event snow features at the storm step
   pre_lag_d: 7           # snow_pre_max over this many days before the storm's first day (the storm's own days excluded)
@@ -76,20 +91,16 @@ precip:                  # 03_precip: hourly basin summaries per gage (firepeaks
   wet_mm: 0.1            # a cell is wet in an hour at >= this (RREDI's tip): WetFrac / WetAvg
   max_min_frac: 0.5      # cells at least this share inside the basin can set the watershed maximum (Casey's script)
 
-windows:                 # 04_windows (firepeaks/window.py); method: lab/experiments/storm-window README 2026-11-17
-  tc_mult: 1.0           # window start = rise onset R - tc_mult x Tc_Kirpich (decided 2026-11-17; fitted 1.02)
+windows:                 # 04_windows (firepeaks/window.py)
+  tc_mult: 1.0           # window start = rise onset R - tc_mult x Tc_Kirpich 
   search_back_h: 2       # extra hours before that (R - Tc ran a median 1.1 h late); trimming then moves the start up
   wet_stat: Mean         # hour test statistic for trimming the window to the burst: Mean (basin) or Max (wettest cell)
-  wet_mm: 0.25           # an hour is wet at wet_stat >= this (constant). Stage D, 2026-11-30 (storm-window/stage_d.py,
-                         #   90 labelled bursts): Mean 0.25 + 2 h back chosen leave-one-gage-out at every gage; start
+  wet_mm: 0.25           # an hour is wet at wet_stat >= this (constant). Mean 0.25 + 2 h back chosen leave-one-gage-out at every gage; start
                          #   |error| mean 4.3 h vs 4.9 h for Max 0.25 / 0 h, 53% vs 41% within 1 h. 0.25-0.5 (Mean) and
                          #   0.5-1 (Max) score alike; >= 1 (Mean) or 2 (Max) cuts real rain (depth within 10%: 70 -> 59-61%)
   date_rise_lead_h: 12   # date-only peaks (source nwis_peak / literature, window.date_window): search from local peak-day
                          #   midnight - (this + tc_mult x Tc + search_back_h) to end of the peak day; pick the wettest burst
-  date_gap_h: 3          # a dry run longer than this splits bursts. Chosen 2026-12-07 by re-windowing 3,586 clean IV
-                         #   peaks as date-only (grid lead 12/24/36 x gap 3/6/12): 12/3 best on IoU (median 0.62), start
-                         #   |error| (median 3 h, 54% within 3 h) and depth (53% within 25%, median ratio 1.16 = date-only
-                         #   depth runs high); larger gaps raise overlap (0.91 -> 0.96) but merge neighbouring bursts
+  date_gap_h: 3          # a dry run longer than this splits bursts.
 
 metrics:                 # 05_metrics (firepeaks/aggregate.py)
   footprint_cell_mm: 0.1 # storm footprint = cells with >= this in at least one burst hour; all metrics except peak
@@ -101,40 +112,42 @@ sites:
   area_tolerance: 0.10
 
 fires:
-  min_burned_pct: 5.0          # DECIDE: fires that get a post-fire search (the candidate pool is already >= 5%)
+  min_burned_pct: 5.0          # fires that get a post-fire search (the candidate pool is already >= 5%)
   mask_min_percent: 5.0        # earlier fires at least this % of the basin are masked from the pre-fire record
   post_fire_yrs: 3
+  recovered_yrs: 10           # whole-record scope (firepeaks/events.py): >= this long after a fire a basin counts as unburned
+                               #   ("recovered": threshold + unburned rows); post_fire_yrs..this = "recovering", not modelled
+                               #   and masked from the threshold record
   repeat_fire_yrs: 3           # fires >= mask_min_percent igniting < this apart conflict; larger share kept (sites.overlap_exclude)
   wildfire_only: true          # MTBS records Incid_Type, ensure these are only wildfires
 
 inputs:
   run:                         # scripts/001_build_inputs.py with no arguments runs the switched-on steps in this order
-    candidates: false          # sites/basins/merge done (cache/nldi_basins; `basins` takes hours, NLDI). For the
-                               # 2024-gap fix run only fires + pairs (-> cache/candidates); see candidates.steps
+    candidates: false          # sites/basins/merge done (cache/nldi_basins; `basins` takes hours, NLDI). 
     geometry: true             # local + ~10 NWIS site-service requests (cached); corrections in config/basin_corrections.csv
     flow_catalog: true        # ~10 NWIS site-service requests
     unaltered: true            # 1 NID download + Earth Engine (NLCD) + ~2 NHDPlus WFS requests per basin
     flow_pull: true            # Water Data API (key USGS_API in .env), ~3.5 s per gage-year; resumes where it stopped
     study_set: true            # local; writes {s01}
     aorc: false                # AORC per-cell precip + temperature (S3, anonymous); long: run the plan first (python -m firepeaks.inputs.aorc)
-    snow: false                # Earth Engine, MODIS + Daymet daily snow counts per basin-year: ~950 calls, ~2 h; resumes
+    snow: false                # Earth Engine, MODIS + Daymet daily snow counts per basin-year: resumes
     tc: false                  # NHDPlus + Earth Engine per basin, Kirpich Tc for 04_windows; resumes (plan: python -m firepeaks.window)
-    nhdplus_attrs: false       # Wieczorek catchment attributes: ScienceBase files once (seeded from the lab cache) + one
+    nhdplus_attrs: false       # Wieczorek catchment attributes: ScienceBase files once + one
                                #   GeoServer request per polygon; resumes (plan: python -m firepeaks.inputs.nhdplus_attrs)
     statics: false             # Earth Engine (3DEP terrain, POLARIS soils) + NHDPlus flowlines per polygon; resumes
     climate: false             # Earth Engine: PRISM 1991-2020 normals + 30 years Daymet/gridMET, batched; resumes
     burn: false                # Earth Engine: Landsat severity, FIRMS burn date, MTBS per (polygon, fire); resumes
     flowdist: false            # 3DEP 30 m download + pysheds per AORC cell set (D1); needs the aorc step; resumes
 
-  candidates:                  # values of the 2026-10-30 build (recovered from git history)
+  candidates:                  
     steps: [fires, pairs]      # sites/basins/merge are done (cache/nldi_basins); `basins` re-asks NLDI for the 308
                                # 404 sites (~25 min) - add them back only when adding sites. fires = NIFC pull (ask)
     overwrite: false
-    states: [Washington, Montana, Wyoming, Utah, Oregon, Idaho, Colorado, Arizona, New Mexico, California, Nevada]
+    states: [Washington, Montana, Wyoming, Utah, Oregon, Idaho, Colorado, Arizona, New Mexico, California, Nevada] #limited to western US right now, add more if you want!
     nldi_pause_s: 4.6
-    nifc_since: 2024-01-01     # NIFC perimeters discovered from here on (was 2024-12-01: MTBS 2024 is incomplete)
+    nifc_since: 2024-01-01     # NIFC perimeters discovered from here on (edit if new MTBS release comes out)
     nifc_dup_overlap: 0.5      # a NIFC perimeter is the same fire as an MTBS one when they share an IRWIN id, or when
-    nifc_dup_days: 30          #   one MTBS perimeter covers > this share of it and ignitions are within this many days
+    nifc_dup_days: 30          # one MTBS perimeter covers > this share of it and ignitions are within this many days
     min_pct: 5.0               # one fire must burn at least this % of the basin
     wildfire_types: [Wildfire, WF]   # MTBS Incid_Type, NIFC attr_IncidentTypeCategory
 
@@ -159,8 +172,8 @@ inputs:
     area_max_err_pct: 25       # NLDI polygon area vs NWIS drain_area_va; worse fails (GAGES-II polygons exempt)
 
   flow:
-    min_km2: 0                # 0 keeps all 989 basins <= 1000 km2; 50 = model domain (780)
-    max_km2: 1000
+    min_km2: 0                # could exclude basins below a certain area
+    max_km2: 1000             
     catalog_batch: 100         # sites per site-service request
     post_min_years: 1.0        # catalog screen, IV must span >= this much of the post-fire window
     post_min_frac: 0.5         # data screen, share of post-fire-window days (to today) with data
@@ -169,11 +182,10 @@ inputs:
     pull_flag: unaltered
     pause_s: 0.5               # between catalog requests (the 15-min pull is paced to the API key's limit)
 
-  unaltered:                   # a pair must pass all four; checked 2026-11-24 against GAGES-II on the 423 catalog basins
+  unaltered:                   # a pair must pass all four
     dam_max_stor_mm: 21.2      # total NID max storage, dams completed by the end of the post-fire window, as a depth over
                                #   the basin (mm = ML/km2). 21.2 = top of GAGES-II STOR score 3 (a septile of nonzero
-                               #   post-1950 storage, not a physical limit). Alone keeps 128/129 Ref. Rules not used: any
-                               #   dam = 0 (104/129 Ref), no NID major dam (120/129; fails Ref on tall tiny dams)
+                               #   post-1950 storage, not a physical limit).
     imperv_max_pct: 5.0        # Annual NLCD mean fractional impervious cover, fire year; Ref max 1.2
     dev_max_pct: 10.0          # Annual NLCD developed (classes 22-24) share, fire year; Ref max 2.5
     canal_max_pct: 2.0         # NHDPlus V2 canal/ditch + pipeline share of flowline length; 125/129 Ref pass

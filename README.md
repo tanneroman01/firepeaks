@@ -2,7 +2,7 @@
 
 A pipeline for post-fire peak flow identification, storm pairing, and attribution with useful features for modelling 
 
-This pipeline builds and **event table** for post-fire flood modelling with one row per post-fire peak flow at a gaged, burned watershed, paired with the storm that caused it and described by precipitation, watershed, climate, burn and vegetation attributes. The table is fed into a random forest (see the parent project at: ____) 
+This pipeline builds an **event table** for post-fire flood modelling: one row per peak flow at a gaged, burned watershed, over the gage's whole record, paired with the storm that caused it and described by precipitation, watershed, climate, burn and vegetation attributes. Each peak is labelled with the fire it follows (`phase`: pre / post / late), so post-fire-only and all-event models subset one table. The table is fed into a random forest (see the parent project at: ____) 
 
 **Status (2026-11-18): under construction** 
 This is not yet usable as it, though feel free to fork and adapt (or contribute!)
@@ -107,6 +107,29 @@ every screen; thresholds live in `config/default.yaml`.
 Nested basins are kept (`contains` in `pairs_unaltered.csv` lists them; they share fires, so fire-cluster splits
 group them). `python scripts/001_maps.py` writes the basin shapefiles, physiography, the trace of the 162 GAGES-II
 model gages and the figures to `outputs/maps/`.
+
+## Event scope (`config/default.yaml` `events:`)
+
+`events.scope: whole_record` (default since 2026-12-14) searches every peak over each study gage's 15-min record from
+1980. Basins are still chosen by the fire screens above. `firepeaks/events.py` labels each peak by the most recent fire
+burning >= 5 % of the basin:
+
+| phase | since that fire | threshold | modelled | fire features |
+|---|---|---|---|---|
+| `pre` | no fire | sets it | yes, unburned | 0 burned shares, blank clocks |
+| `post` | 0-3 years | no | yes | that fire's |
+| `recovering` | 3-10 years | no | no (`excluded = "recovering"`) | - |
+| `recovered` | >= 10 years | sets it | yes, unburned | 0 burned shares, blank clocks |
+
+- **One threshold per gage**, set on its pre-fire and recovered flow. Gages with < 5 such years get none (frequent
+  repeat fires are out of scope).
+- **Repeat-fire bookkeeping** stays as flags on `post` peaks: `fire_excluded`, `n_fires_window`, `kept_fire_id`.
+- **Snow** (`snow.rule: no_snow`): no event with snow in the basin reaches the table. Cover >= 5 % or Daymet SWE >= 1 mm
+  in the 7 days around the peak (`02`) or before the storm (`06`) excludes it, and so does missing snow data.
+
+Whole-record outputs go to `outputs/0X_..._whole_record/`; `scope: post_fire` reruns the original per-pair search into
+the unsuffixed folders. Reasoning and tests: `../lab/experiments/whole-record-events/README.md` and
+`../lab/experiments/snow-filter/README.md`.
 
 ## Layout 
 

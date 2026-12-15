@@ -1,6 +1,6 @@
 """storm windows (04_windows): where to look for the rain that made each peak.
 
-Method decided in lab/experiments/storm-window (README, 2026-11-17): peak first, then
+ peak first, then
     window   [R - tc_mult x Tc_Kirpich - search_back_h, P]   physical time (UTC)
              R = flow rise onset (post_fire_peaks.rise_start, hourly-max flow), P = the peak
              (rain starts about one Kirpich Tc before the flow rises: fitted multiplier 1.02 on 90 labelled bursts)
@@ -37,7 +37,7 @@ CHANNEL_BUF_M = 60
 DEM_SCALE_M = 10
 S_MIN = 1e-4
 MAIN_MIN_RATIO = 0.5    # flag Tc when mainstem km < this x sqrt(basin km2); median of the 239 tc basins is 2.2
-
+DIRMAP = (64, 128, 1, 2, 4, 8, 16, 32)
 
 # ------------------------------------------------------------------------------------------------ Tc (input step)
 def kirpich_h(main_km: float, s_1085: float) -> float:
@@ -105,13 +105,12 @@ def basin_tc_dem(basin_5070) -> dict:
     import warnings
     import rasterio
     from rasterio.features import rasterize
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lab" / "shared"))
-    from features_basin_dem import fetch_dem, DIRMAP
+    import firepeaks.feature_builders.dem as dems
     if not hasattr(np, "in1d"):
         np.in1d = np.isin
     from pysheds.grid import Grid
     x0, y0, x1, y1 = basin_5070.buffer(DEM_BUF_M).bounds
-    path = fetch_dem(x0, y0, x1, y1)
+    path = dems.fetch_dem(x0, y0, x1, y1)
     grid = Grid.from_raster(str(path))
     dem = grid.read_raster(str(path))
     with warnings.catch_warnings():

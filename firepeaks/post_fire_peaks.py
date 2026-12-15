@@ -84,7 +84,17 @@ def crest(qh: pd.Series, pk, qpk: float, win_h: float = CREST_WIN_H, prom_win_h:
 
 
 class EventFilter: 
-    """per-gage filter: each peak is "" (kept), "snowmelt" or "minor_crest".
+    """per-gage filter: each peak is "" (kept), "snow" / "no_snow_data" (rule no_snow) or "snowmelt" (rule melt_cycle),
+    or "minor_crest".
+
+    config snow.rule
+      no_snow      (default since 2026-12-14) rain-on-snow and snowmelt are outside the study's scope: a peak is
+                   excluded as "snow" when the basin had >= snow.exclude_frac snow cover on any day, or Daymet basin-mean
+                   SWE >= snow.exclude_swe_mm, in the snow.lag_d days up to the peak; "no_snow_data" when neither source
+                   covers the window (the rule cannot be checked, so the peak is not trusted), also for a basin with no
+                   snow cache. 06_build_features applies the same rule again before the storm (burst start known)
+      melt_cycle   the earlier, lenient rule (below): only snow WITH a daily melt cycle was excluded, rain on snow kept
+
 
     snowmelt     >= snow.frac_min of the basin was snow-covered on some day in the snow.lag_d days up to the peak
                  (daily MODIS / Daymet basin snow cover, firepeaks/snow_cover.py; per peak, per year, no melt season),
@@ -105,6 +115,7 @@ class EventFilter:
                  require_ac24: bool = False): 
         self.gage, self.ac24_min, self.prom_min, self.require_ac24 = gage, ac24_min, prom_min, require_ac24
         self.snow = snow
+        self.rule = getattr(snow, "rule", "melt_cycle")          # kept even if this basin has no snow cache
         if snow is not None:
             try:
                 snow.daily(gage)
@@ -114,10 +125,12 @@ class EventFilter:
 
     def features(self, qh: pd.Series, pk, qpk: float) -> dict: 
         frac, src = self.snow.snow_before(self.gage, pk) if self.has_snow else (np.nan, "")
+        swe = self.snow.swe_before(self.gage, pk) if self.has_snow else np.nan
         snowy = bool(np.isfinite(frac) and frac >= self.snow.frac_min)
         a = ac24(qh, pk) if snowy else np.nan       # only needed when there was snow
         dom, prom = crest(qh, pk, qpk)
-        return dict(snow_frac=frac, snow_src=src, snow_before=snowy, ac24=a, dom48=dom, prom_ratio=prom)
+        return dict(snow_frac=frac, snow_src=src, snow_before=snowy, swe_max_mm=swe, ac24=a, dom48=dom,
+                    prom_ratio=prom)
 
     def snow_class(self, f: dict) -> str:
         if not f["snow_before"]:
@@ -127,7 +140,12 @@ class EventFilter:
         return "snow_no_ac24" if np.isnan(f["ac24"]) else "rain_on_snow"
 
     def reason(self, f: dict) -> str:
-        if self.snow_class(f) == "snowmelt":
+        if self.rule == "no_snow":
+            r = self.snow.no_snow(f["snow_frac"], f.get("swe_max_mm", np.nan)) if self.snow is not None \
+                else "no_snow_data"
+            if r:
+                return r
+        elif self.snow_class(f) == "snowmelt":
             return "snowmelt"
         if f["dom48"] > 1.0 and f["prom_ratio"] < self.prom_min: 
             return "minor_crest"

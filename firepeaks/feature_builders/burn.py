@@ -21,6 +21,13 @@ per (gage, fire)
 per event
     DaysSinceFire       burst_start - burn_date, days
     DaysSinceIgnition   burst_start - ignition date, days (the published definition; variant)
+
+unburned events (whole-record scope, phase "pre" or "recovered": no fire >= 5 % of the basin before the event, or the
+last one >= fires.recovered_yrs (10 y) before it; unburned_fill)
+    every area share (BURNED_AREA_PCT, <idx>_burned_pct / _mod_high_pct / _high_pct, MTBS_MOD_HIGH_PCT) = 0: the basin
+    has no burned area, which is a measurement, not a gap. <idx>_mean, burn_date and both clocks stay NaN: there is no
+    burned region to average and no fire to count from (random forests in scikit-learn >= 1.4 route NaN). Only "post"
+    events carry a fire (events.attribute sets fire_id there only); "recovering" (3-10 y) events are not modelled
 """
 from __future__ import annotations
 
@@ -66,3 +73,22 @@ def event_features(events: pd.DataFrame, pairs: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame({"event_id": e.event_id,
                          "DaysSinceFire": (t - e.burn_date).dt.total_seconds() / 86400,
                          "DaysSinceIgnition": (t - e.ig_date).dt.total_seconds() / 86400})
+
+
+AREA_SHARES = ["BURNED_AREA_PCT", "MTBS_MOD_HIGH_PCT"] + [f"{k}_{n}_pct" for k in INDICES
+                                                         for n in ("burned", "mod_high", "high")]
+
+
+def unburned_fill(ev: pd.DataFrame) -> pd.DataFrame:
+    """events with phase "pre" or "recovered" get 0 for every burned-area share (module docstring); others unchanged.
+    Tables without `phase` (post_fire scope) are returned as they are"""
+    if "phase" not in ev:
+        return ev
+    ev = ev.copy()
+    pre = ev.phase.isin(["pre", "recovered"])
+    for c in AREA_SHARES:
+        if c in ev:
+            ev.loc[pre, c] = 0.0
+        else:
+            ev[c] = np.where(pre, 0.0, np.nan)
+    return ev

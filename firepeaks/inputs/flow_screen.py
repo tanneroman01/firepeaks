@@ -85,11 +85,15 @@ def run_pull(cfg: dict, P: dict) -> pd.DataFrame:
     pre0, post1 = windows(pairs, cfg["peaks"]["record_start"], cfg["fires"]["post_fire_yrs"], c["pre_years_max"])
     pairs["pre_start"], pairs["post_end"] = pre0, post1
 
+    # years to fetch: the pair's screening window, or with events.scope whole_record the gage's whole 15-min record
+    # from peaks.record_start (02_peaks then searches all of it; the screens below still use the pair windows)
+    whole = cfg.get("events", {}).get("scope") == "whole_record"
+    first = pd.Timestamp(cfg["peaks"]["record_start"]).year
     years: dict[str, set[int]] = {}
     for r in pairs.itertuples():
-        y0 = max(r.pre_start.year, r.begin_date.year)
-        y1 = min(r.post_end.year, r.end_date.year)
-        years.setdefault(r.site_no, set()).update(range(y0, y1 + 1))
+        y0 = max(first if whole else r.pre_start.year, r.begin_date.year)
+        y1 = r.end_date.year if whole else min(r.post_end.year, r.end_date.year)
+        years.setdefault(r.site_no, set()).update(range(y0, min(y1, pd.Timestamp.now().year) + 1))
     print(f"   {len(pairs)} pairs, {len(years)} gages, {sum(map(len, years.values()))} gage-years "
           f"(cached years are skipped)", flush=True)
     failed: list[tuple[str, int]] = []
@@ -117,7 +121,8 @@ def run_pull(cfg: dict, P: dict) -> pd.DataFrame:
     pairs["pre_data_ok"] = pairs.pre_years_data >= cfg["peaks"]["min_years"]
     pairs["post_data_ok"] = pairs.post_frac_data >= c["post_min_frac"]
     pairs["ready"] = pairs.pre_data_ok & pairs.post_data_ok
-    pairs.to_csv(out / "pairs_ready.csv", index=False)
+    pairs.to_csv(out / "pairs_ready.csv.tmp", index=False)        # atomic: other steps read this file while
+    (out / "pairs_ready.csv.tmp").replace(out / "pairs_ready.csv") #   a long pull runs
     (pairs.groupby("site_no").agg(area_sqkm=("area_sqkm", "first"), n_pairs=("fire_id", "size"),
                                   n_ready=("ready", "sum"))
           .reset_index().rename(columns={"site_no": "gage_id"}).to_csv(out / "sites_ready.csv", index=False))

@@ -76,6 +76,18 @@ def pre_storm_snow(sc: SnowCover, gage: str, storm_start, storm_end=None, lag_d:
     return out
 
 
+def snow_gate(m: pd.DataFrame, exclude_frac: float, exclude_swe_mm: float) -> pd.Series:
+    """the event snow rule before the storm (config snow.rule no_snow, user 2026-12-14), per event row of 05's table:
+    "" snow-free | "snow" (snow_pre_max >= exclude_frac: cover on any of the pre_lag_d days before the storm's first
+    day, OR swe_pre_mm >= exclude_swe_mm: Daymet SWE the day before) | "no_snow_data" (both NaN: not checkable, so
+    not trusted). One source decides alone when the other is missing (MODIS only after Daymet's last year; Daymet only
+    before 2000). 02_peaks applied the same thresholds around the peak; an event must pass both"""
+    f = m.get("snow_pre_max", pd.Series(np.nan, index=m.index)).astype(float)
+    w = m.get("swe_pre_mm", pd.Series(np.nan, index=m.index)).astype(float)
+    snow = (f >= exclude_frac) | (w >= exclude_swe_mm)
+    return pd.Series(np.where(f.isna() & w.isna(), "no_snow_data", np.where(snow, "snow", "")), index=m.index)
+
+
 # ---------------------------------------------------------------------------------------------- rain / snow split
 @lru_cache(maxsize=16)
 def _year(folder: str, var: str, year: int) -> pd.DataFrame:

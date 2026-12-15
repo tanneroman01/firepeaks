@@ -54,12 +54,24 @@ def basins(P: dict, gages) -> gpd.GeoDataFrame:
     return b
 
 
-def years_needed(P: dict) -> dict[str, set[int]]:
-    """gage -> calendar years covered by any of its ready pairs' search windows (capped at this year)"""
+def years_needed(P: dict, scope: str | None = None) -> dict[str, set[int]]:
+    """gage -> calendar years its events need (capped at this year). Shared by the snow, aorc and climate steps.
+    scope (default: config events.scope)
+      whole_record  the gage's whole 15-min record from the NWIS catalog (begin_date -> end_date), from
+                    peaks.record_start: 02_peaks searches all of it (decided 2026-12-14)
+      post_fire     its ready pairs' windows (pre_start -> post_end), the original per-pair search"""
+    from firepeaks.config import load
+    cfg = load()[0]
+    scope = scope or cfg.get("events", {}).get("scope", "post_fire")
     r = pd.read_csv(P["flow_screen"] / "pairs_ready.csv", dtype={"site_no": str})
     r = r[r.ready.astype(bool)]
     now = pd.Timestamp.now().year
     out: dict[str, set[int]] = {}
+    if scope == "whole_record":
+        first = pd.Timestamp(cfg["peaks"]["record_start"]).year
+        for g, a, z in zip(r.site_no, pd.to_datetime(r.begin_date), pd.to_datetime(r.end_date)):
+            out.setdefault(g, set()).update(range(max(a.year, first), min(z.year, now) + 1))
+        return out
     for g, a, z in zip(r.site_no, pd.to_datetime(r.pre_start), pd.to_datetime(r.post_end)):
         out.setdefault(g, set()).update(range(a.year, min(z.year, now) + 1))
     return out

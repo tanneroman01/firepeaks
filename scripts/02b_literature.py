@@ -42,10 +42,18 @@ for g, gp in pk.groupby("gage_id"):
                          snow_data=ef.has_snow))
 
 out = pd.DataFrame(rows)
+# the same fire labels as whole-record gaged peaks (firepeaks/events.py). A literature peak is reported against one
+# fire, so that fire is the one it follows; other fires at these ungaged sites are not searched
+import firepeaks.events as events
+lf = out[["gage_id", "fire_id", "ig_date"]].drop_duplicates(["gage_id", "fire_id"]).assign(burned_pct=100.0)
+F = cfg["fires"]
+out = events.attribute(out.drop(columns=["fire_id", "ig_date", "days_since_fire"]), lf, F["post_fire_yrs"], F["recovered_yrs"], 0.0,
+    cfg["events"]["fire_record_start"]).assign(fire_burned_pct=float("nan"))
+out.loc[(out.phase == "recovering") & (out.excluded == ""), "excluded"] = "recovering"
 dup = out.event_id.duplicated(keep=False)
 if dup.any():
     sys.exit(f"duplicate event_id (same polygon, fire and date): {out.loc[dup, ['row_key', 'site', 'event_id']]}")
 out.to_parquet(P["s02"] / "peaks_literature.parquet")
 print(f"02b_literature: {len(out)} peaks, {out.gage_id.nunique()} basins; counted {(out.excluded == '').sum()}, "
-      f"snowmelt {(out.excluded == 'snowmelt').sum()}; snow_class {out.snow_class.replace('', 'none').value_counts().to_dict()}; "
+      f"excluded {out.excluded[out.excluded != ''].value_counts().to_dict()}; snow_class {out.snow_class.replace('', 'none').value_counts().to_dict()}; "
       f"no snow data {(~out.snow_data).sum()}")

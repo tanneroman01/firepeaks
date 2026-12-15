@@ -6,7 +6,9 @@
 
 inputs   {s04}/windows.parquet, {s02}/peaks.parquet, {aorc_cells} (apcp; tmp for the rain fraction), {snow_cache}
 -> {s05}/metrics.parquet   the windows table + metrics + storm_snow features + 02_peaks flags (snow_class,
-                           ros_suspect, snow_frac, ac24, days_since_fire, q_thr). Events without a usable burst keep
+                           ros_suspect, snow_frac, ac24, days_since_fire, q_thr) and, in whole-record scope, the
+                           event's fire (phase, ig_date, fire_burned_pct, fire_excluded, n_fires_window, kept_fire_id,
+                           fire_history_known; firepeaks/events.py). Events without a usable burst keep
                            their row with NaN metrics and their 04 flag; `metrics_note` says why a part is missing.
 
 python scripts/05_metrics.py [config.yaml]
@@ -30,7 +32,11 @@ P["s05"].mkdir(parents=True, exist_ok=True)
 H, D = pd.Timedelta(hours=1), pd.Timedelta(days=1)
 
 win = pd.read_parquet(P["s04"] / "windows.parquet")
-peaks = pd.read_parquet(P["s02"] / "peaks.parquet").set_index("event_id")
+peaks = pd.read_parquet(P["s02"] / "peaks.parquet")
+lit = P["s02"] / "peaks_literature.parquet"                   # 02b: literature peaks carry the same flags (04 reads both)
+if lit.exists():
+    peaks = pd.concat([peaks, pd.read_parquet(lit)], ignore_index=True)
+peaks = peaks.set_index("event_id")
 use = win[win.flag.isin(["", "aorc_gap"])]
 snow = SnowCover(cfg, P) if M["storm_snow"] else None
 
@@ -74,7 +80,11 @@ for g, ge in use.groupby("gage_id"):
 
 met = pd.DataFrame(rows)
 out = win.merge(met, on="event_id", how="left")
-keep = [c for c in ("snow_class", "ros_suspect", "snow_frac", "ac24", "days_since_fire", "q_thr") if c in peaks]
+keep = [c for c in ("snow_class", "ros_suspect", "snow_frac", "ac24", "days_since_fire", "q_thr",
+                    # whole-record scope (firepeaks/events.py): the fire each event follows
+                    "phase", "ig_date", "fire_burned_pct", "fire_excluded", "n_fires_window", "kept_fire_id",
+                    "fire_history_known", "regulated", "last_fire_id", "days_since_last_fire", "n_fires_recovery",
+                    "swe_max_mm") if c in peaks]
 out = out.join(peaks[keep], on="event_id")
 if "rain_frac" in out:
     out["ros_event"] = (out.snow_pre_frac >= cfg["snow"]["frac_min"]) & (out.rain_frac >= SS["ros_rain_min"])

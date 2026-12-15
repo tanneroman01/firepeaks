@@ -29,19 +29,19 @@ RES_M = 30.0
 BUF_M = 300.0
 EQUAL_AREA = 5070
 D8 = {64: (-1, 0), 128: (-1, 1), 1: (0, 1), 2: (1, 1), 4: (1, 0), 8: (1, -1), 16: (0, -1), 32: (-1, -1)}
+DIRMAP = (64, 128, 1, 2, 4, 8, 16, 32)
 
 
 def flow_distance(basin_5070) -> tuple[np.ndarray, np.ndarray, object, float]:
     """(dist_m: flow distance to the outlet, NaN off the basin or not reaching it; inside mask; transform; reached)"""
     import rasterio
     from rasterio.features import rasterize
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "lab" / "shared"))
-    from features_basin_dem import fetch_dem, DIRMAP
+    import firepeaks.feature_builders.dem as dems
     if not hasattr(np, "in1d"):
         np.in1d = np.isin
     from pysheds.grid import Grid
     x0, y0, x1, y1 = basin_5070.buffer(BUF_M).bounds
-    path = fetch_dem(x0, y0, x1, y1, res_m=RES_M)
+    path = dems.fetch_dem(x0, y0, x1, y1, res_m=RES_M)
     grid = Grid.from_raster(str(path))
     dem = grid.read_raster(str(path))
     with warnings.catch_warnings():
