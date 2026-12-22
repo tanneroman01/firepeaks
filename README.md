@@ -1,11 +1,11 @@
 # Post Fire Peak Flow Identification, Storm Pairing, and Attribution
 
-A pipeline for post-fire peak flow identification, storm pairing, and attribution with useful features for modelling 
+A pipeline for post-fire peak flow identification, storm pairing, and attribution with useful features for modelling. 
 
-This pipeline builds an **event table** for post-fire flood modelling: one row per peak flow at a gaged, burned watershed, over the gage's whole record, paired with the storm that caused it and described by precipitation, watershed, climate, burn and vegetation attributes. Each peak is labelled with the fire it follows (`phase`: pre / post / late), so post-fire-only and all-event models subset one table. The table is fed into a random forest (see the parent project at: ____) 
+This pipeline builds tabular data for post-fire flood modelling: one row per peak flow at a gaged, burned watershed, over the gage's whole record, paired with the storm that caused it and attributed with features describing precipitation, watershed, climate, burn and vegetation. Each peak is labelled by the preceding fire (`phase`: pre / post / late). See the modelling parent project at: ____
 
-**Status (2026-11-18): under construction** 
-This is not yet usable as it, though feel free to fork and adapt (or contribute!)
+**Status (2026-12-21): under construction** 
+Functional, but some slated changes yet to be implemented. Feel free to fork and adapt (or contribute!)
 
 ## Setup 
 **1. Clone the repository** 
@@ -13,13 +13,14 @@ This is not yet usable as it, though feel free to fork and adapt (or contribute!
 git clone ____LINK____
 cd ____name____
 ```
-**2. Create and activate the needed conda environment**
+**2. Create and activate the needed conda environment (yaml file is in the repo)**
 ```bash
 conda create -n _____ python = ???
 conda activate 
 conda install -r environmental.yaml 
 ``` 
 **Authenticate with Google Earth Engine**
+
 Head to config.yaml and enter a GEE project ID then run
 ```bash
 earthengine authenticate
@@ -86,15 +87,15 @@ flowchart TD
 
 `python scripts/001_build_inputs.py [steps]` runs the switched-on steps in `config/default.yaml` (`inputs.run`), in
 the order candidates -> geometry -> flow_catalog -> unaltered -> flow_pull -> study_set. A basin-fire pair must pass
-every screen; thresholds live in `config/default.yaml`.
+every screen; filter thresholds live in `config/default.yaml`.
 
 | Step | Screen | Threshold |
 |---|---|---|
-| candidates | NWIS gages with 15-min (IV) discharge, 11 western states, NLDI basin | - |
-| | a wildfire (MTBS `Wildfire`; NIFC `WF` from 2024-01-01, NIFC copies of MTBS fires dropped) burns the basin | >= 5% |
-| geometry | interior holes in the polygon | filled |
+| candidates | NWIS gages with 15-min (IV) discharge, 11 western states (can add more states to config.yaml), NLDI basin | - |
+| | a wildfire (MTBS `Wildfire`; NIFC `WF` from 2024-01-01, NIFC copies of MTBS fires dropped) occuring in the basin | >= 5% |
+| geometry | interior holes in basin polygon | filled |
 | | NLDI polygon area vs NWIS drainage area (GAGES-II polygons exempt) | within 25% |
-| | manual fixes, one row each with a reason: `config/basin_corrections.csv` | drop / use GAGES-II polygon |
+| | manual fixes, one row each: `config/basin_corrections.csv` | drop / use GAGES-II polygon |
 | flow_catalog | basin area | <= 1,000 km2 |
 | | 15-min record before ignition (from 1980, at most 20 years back) | >= 5 years |
 | | 15-min record within the 3-year post-fire window | >= 1 year |
@@ -104,57 +105,63 @@ every screen; thresholds live in `config/default.yaml`.
 | | NHDPlus V2 canal/ditch + pipeline share of flowline length | < 2% |
 | flow_pull | days with 15-min data before ignition / share of post-fire days with data | >= 5 years / >= 50% |
 
-Nested basins are kept (`contains` in `pairs_unaltered.csv` lists them; they share fires, so fire-cluster splits
-group them). `python scripts/001_maps.py` writes the basin shapefiles, physiography, the trace of the 162 GAGES-II
+Nested basins are kept (`contains` in `pairs_unaltered.csv`)  `python scripts/001_maps.py` writes the basin shapefiles, physiography, the trace of the 162 GAGES-II
 model gages and the figures to `outputs/maps/`.
 
-## Event scope (`config/default.yaml` `events:`)
+## Temporal scope (`config/default.yaml` `events:`)
 
-`events.scope: whole_record` (default since 2026-12-14) searches every peak over each study gage's 15-min record from
-1980. Basins are still chosen by the fire screens above. `firepeaks/events.py` labels each peak by the most recent fire
+`events.scope: whole_record` searches every peak over each study gage's 15-min record from
+1980. `firepeaks/events.py` labels each peak by the most recent fire
 burning >= 5 % of the basin:
 
-| phase | since that fire | threshold | modelled | fire features |
+| phase | time since fire | flood threshold | modelled | fire features |
 |---|---|---|---|---|
 | `pre` | no fire | sets it | yes, unburned | 0 burned shares, blank clocks |
 | `post` | 0-3 years | no | yes | that fire's |
 | `recovering` | 3-10 years | no | no (`excluded = "recovering"`) | - |
 | `recovered` | >= 10 years | sets it | yes, unburned | 0 burned shares, blank clocks |
 
-- **One threshold per gage**, set on its pre-fire and recovered flow. Gages with < 5 such years get none (frequent
+- **One flow threshold per gage**, set on its pre-fire and recovered flow. Gages with < 5 such years get none (frequent
   repeat fires are out of scope).
-- **Repeat-fire bookkeeping** stays as flags on `post` peaks: `fire_excluded`, `n_fires_window`, `kept_fire_id`.
+- **Repeat-fires** stay as flags on `post` peaks: `fire_excluded`, `n_fires_window`, `kept_fire_id`.
 - **Snow** (`snow.rule: no_snow`): no event with snow in the basin reaches the table. Cover >= 5 % or Daymet SWE >= 1 mm
   in the 7 days around the peak (`02`) or before the storm (`06`) excludes it, and so does missing snow data.
 
 Whole-record outputs go to `outputs/0X_..._whole_record/`; `scope: post_fire` reruns the original per-pair search into
-the unsuffixed folders. Reasoning and tests: `../lab/experiments/whole-record-events/README.md` and
-`../lab/experiments/snow-filter/README.md`.
+the unsuffixed folders. 
 
 ## Layout 
 
 The core modules live in firepeaks/, these modules are importable and used extensively in the scripts/, which is the actual pipeline that can be run-end to end. 
 
 ### Steps in scripts/ 
+run_all.py 
+- orchestrator to run the whole pipeline end to end in order. If input steps have already been run, use the optional arg --skip-inputs. E.g. python run_all.py --skip-inputs
 
-01_sites.py 
-- input: a site list (gage IDs plus polygons), a MTBS perimeter 
-- per-site values: area, the AORC cells, and a hash of the geometry 
-- time of concentration: what method? will need flow path and slope 
-- output: a parquet with one row per site and polygons in a gpkg linked by site ID 
+001_build_inputs.py
+- runs the inputs steps in 'firepeaks/inputs/' Can call step names as args in the python command, or with no step names runs the steps switched on inder inputs.run in the config/ 
+- --list prints the plan and exists (useful for getting an ida of runtime)
+- before running, ensure you have enough disk space for thousands of gage years of cached flow and precip data
+- WARNING: many steps are long and rate limited by the live service data is being pulled from. Get functions use exponential backoff, feel free to try and throttle! 
 
 02_peaks.py 
-- peaks table, two different configs could live here 
-1. Read a CSV of peaks you already have (such as the ~2,000 Haley already identified), date only peaks will need a different time precision (such as for those derived from literature or field observation)
-2. Pull NWIS 15 min flow for the period, detect peaks over a threshold, place peaks atleast ___ apart, find each events start by walking back down the rising limb (same idea as RREDI's event start)
+- detects every peak on each gage's cached 15 min record
+- uses a POT threshold per gage, set on its unburned record (pre-fire, plus everyrhing >= 10yr after a fire) and declusters to independent peaks (>= 12 hr apart, with a trough between)
+- labels each peak with the preceding fire
+- adds NWIS annual peaks that the 15 min record is missing (e.g. data gap or NWIS peak is larger) 
+- flags invalid peaks: 'excluded' = recovering, snow, minorcrest, superseded NWIS
+- writes parquet files (don't worry, its not lossy!)
 
-03_precip.py
-- for each site, pull the AORC per-cell hourly stack over the union of all the event windows plus the antecedent lookack 
-- cache it keyed on the geometry hash for calc's in next steps 
+03_precip.py 
+- summarises the per-cell AORC cache into hourly basin series per gage and year. See the script docstring for info on different aggregations 
+- safe to run at the same time as the AORC pull (in the interest of time this is probably the best strategy)
+
 
 04_windows.py 
 - window [rise onset R - Tc_Kirpich - 2 h, peak], trimmed to the burst: first to last hour with basin-mean AORC
-  >= 0.25 mm/h (Stage D, lab/experiments/storm-window/stage_d.py); one row per peak with window, burst, flags
+  >= 0.25 mm/h 
+
+  
 
 05_metrics.py 
 - within each events window, compute every temporal metric under every aggregation, then the spatial metrics 
